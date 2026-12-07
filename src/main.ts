@@ -1,16 +1,18 @@
 import './style.css';
 import { createStudy } from './chart.ts';
 import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
-import { closeDate, HISTORY, MARKETS, type Interval, type Market } from './market.ts';
+import { closeDate, HEADLINES, HISTORY, MARKETS, type Interval, type Market } from './market.ts';
 import {
-  decodeWorkspace, defaultWorkspace, DRAWING_TYPES, encodeWorkspace, MAX_BACKUP_SIZE,
-  readWorkspace, saveWorkspace, validAnchors, type Anchor, type Drawing, type DrawingType, type Workspace,
+  activeWorkspace, addLayout, decodeWorkspace, defaultCatalog, DRAWING_TYPES, encodeWorkspace, MAX_BACKUP_SIZE,
+  readLayoutCatalog, saveLayoutCatalog, updateActiveLayout, validAnchors,
+  type Anchor, type Drawing, type DrawingType, type LayoutCatalog, type Workspace,
 } from './workspace.ts';
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const chartHost = byId<HTMLDivElement>('chart');
 const view = createStudy(chartHost);
 const layoutName = byId<HTMLInputElement>('layout-name');
+const savedLayouts = byId<HTMLSelectElement>('saved-layouts');
 const objectList = byId<HTMLSelectElement>('object-list');
 const averageForm = byId<HTMLFormElement>('averages-form');
 const drawingForm = byId<HTMLFormElement>('drawing-form');
@@ -23,7 +25,7 @@ const intervalButtons = document.querySelectorAll<HTMLButtonElement>('[data-inte
 const currency = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const watchButtons = new Map<Market, HTMLButtonElement>();
 
-let workspace: Workspace;
+let catalog: LayoutCatalog;
 let selected: string | null = null;
 let tool: DrawingType | 'select' = 'select';
 let draft: Anchor[] = [];
@@ -36,30 +38,37 @@ function message(content: string, error = false) {
 }
 
 try {
-  workspace = readWorkspace(localStorage);
+  catalog = readLayoutCatalog(localStorage);
   message('Changes are saved in this browser.');
 } catch {
-  workspace = defaultWorkspace();
+  catalog = defaultCatalog();
   message('The local layout could not be opened. You can restore a backup.', true);
 }
 
-function persist(next: Workspace, detail: string) {
+const workspace = () => activeWorkspace(catalog);
+
+function persistCatalog(next: LayoutCatalog, detail: string) {
   try {
-    saveWorkspace(localStorage, next);
+    saveLayoutCatalog(localStorage, next);
   } catch {
     message('The change could not be saved. Check browser storage and try again.', true);
     return false;
   }
-  workspace = next;
+  catalog = next;
   message(detail);
   return true;
 }
 
-const drawings = () => workspace.drawings[workspace.market];
+function persist(next: Workspace, detail: string) {
+  return persistCatalog(updateActiveLayout(catalog, next), detail);
+}
+
+const drawings = () => workspace().drawings[workspace().market];
 const selectedDrawing = () => drawings().find(drawing => drawing.id === selected);
 
 function updateDrawings(next: Drawing[], detail: string) {
-  return persist({ ...workspace, drawings: { ...workspace.drawings, [workspace.market]: next } }, detail);
+  const active = workspace();
+  return persist({ ...active, drawings: { ...active.drawings, [active.market]: next } }, detail);
 }
 
 function saveDrawing(drawing: Drawing) {
@@ -73,13 +82,14 @@ function saveDrawing(drawing: Drawing) {
 
 function quote(market: Market) {
   const bars = HISTORY[market].daily;
-  const current = bars[bars.length - 1].close;
+  const latest = bars[bars.length - 1];
   const previous = bars[bars.length - 2].close;
-  const change = 100 * (current / previous - 1);
+  const change = 100 * (latest.close / previous - 1);
   return {
-    price: currency.format(current),
+    price: currency.format(latest.close),
     change: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`,
     direction: change >= 0 ? 'up' : 'down',
+    time: new Date(latest.time * 1000).toISOString(),
   };
 }
 
@@ -104,7 +114,8 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   values.append(price, change);
   button.append(identity, values);
   button.addEventListener('click', () => {
-    if (market === workspace.market || !persist({ ...workspace, market }, `Opened ${market}.`)) return;
+    const active = workspace();
+    if (market === active.market || !persist({ ...active, market }, `Opened ${market}.`)) return;
     resetDrawingInteraction();
     renderMarket();
   });
@@ -112,15 +123,45 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   watchButtons.set(market, button);
 }
 
+function renderNews(market: Market) {
+  const container = byId('news');
+  const list = HEADLINES[market];
+  if (list.length === 0) {
+    const empty = document.createElement('p');
+    empty.textContent = `No synthetic headlines for ${market}.`;
+    container.replaceChildren(empty);
+    return;
+  }
+  const headlines = document.createElement('ul');
+  for (const { title, publisher, date } of list) {
+    const item = document.createElement('li');
+    const headline = document.createElement('p');
+    headline.textContent = title;
+    const source = document.createElement('div');
+    const name = document.createElement('span');
+    name.textContent = publisher;
+    const time = document.createElement('time');
+    time.dateTime = date;
+    time.textContent = date;
+    source.append(name, time);
+    item.append(headline, source);
+    headlines.append(item);
+  }
+  container.replaceChildren(headlines);
+}
+
 function renderMarket() {
-  const { market, intervals, averages } = workspace;
-  const { price, change, direction } = quote(market);
+  const { market, intervals, averages } = workspace();
+  const { price, change, direction, time } = quote(market);
   byId('market-symbol').textContent = market;
   byId('market-name').textContent = MARKETS[market].name;
   byId('last-price').textContent = price;
   const changeElement = byId('market-change');
   changeElement.textContent = `${change} daily`;
   changeElement.dataset.direction = direction;
+  const quoteTime = byId<HTMLTimeElement>('quote-time');
+  quoteTime.dateTime = time;
+  quoteTime.textContent = `${time.slice(0, 16).replace('T', ' ')} UTC`;
   for (const [symbol, button] of watchButtons) button.setAttribute('aria-current', String(symbol === market));
   for (const button of intervalButtons) {
     button.setAttribute('aria-pressed', String(button.dataset.interval === intervals[market]));
@@ -128,10 +169,11 @@ function renderMarket() {
   view.draw(drawings(), selected);
   view.setMarket(market, intervals[market], averages);
   renderDrawings();
+  renderNews(market);
 }
 
 function renderAverageSettings() {
-  const { lengths, mode, smoothingDays } = workspace.averages;
+  const { lengths, mode, smoothingDays } = workspace().averages;
   lengths.forEach((value, index) => {
     (averageForm.elements.namedItem(`length${index}`) as HTMLInputElement).value = String(value);
   });
@@ -206,18 +248,39 @@ function renderDrawings() {
 
 layoutName.addEventListener('change', () => {
   const name = layoutName.value.trim();
-  if (name.length === 0 || !persist({ ...workspace, name }, 'Layout name saved.')) {
-    layoutName.value = workspace.name;
+  if (name.length === 0 || !persist({ ...workspace(), name }, 'Layout name saved.')) {
+    layoutName.value = workspace().name;
     if (name.length === 0) message('Enter a layout name before saving.', true);
+    return;
   }
+  renderLayoutMenu();
+});
+
+savedLayouts.addEventListener('change', () => {
+  const activeId = savedLayouts.value;
+  if (!Object.hasOwn(catalog.layouts, activeId)) return;
+  if (persistCatalog({ ...catalog, activeId }, `Opened layout ${catalog.layouts[activeId].name}.`)) {
+    restoreRequest++;
+    renderWorkspace();
+  } else {
+    savedLayouts.value = catalog.activeId;
+  }
+});
+
+byId('new-layout').addEventListener('click', () => {
+  if (!persistCatalog(addLayout(catalog, crypto.randomUUID()), 'Created a new layout.')) return;
+  restoreRequest++;
+  renderWorkspace();
+  layoutName.select();
 });
 
 for (const button of intervalButtons) {
   button.addEventListener('click', () => {
     const interval = button.dataset.interval as Interval;
-    const { market, intervals } = workspace;
+    const active = workspace();
+    const { market, intervals } = active;
     if (interval === intervals[market]) return;
-    if (persist({ ...workspace, intervals: { ...intervals, [market]: interval } }, 'Chart timeframe saved.')) {
+    if (persist({ ...active, intervals: { ...intervals, [market]: interval } }, 'Chart timeframe saved.')) {
       resetDrawingInteraction();
       renderMarket();
     }
@@ -243,8 +306,9 @@ averageForm.addEventListener('submit', event => {
   if (lengths.some(value => !Number.isInteger(value) || value < 1 || value > MAX_LENGTH)
     || !Number.isInteger(smoothingDays) || smoothingDays < 0 || smoothingDays > MAX_SMOOTHING_DAYS) return;
   const averages: AverageSettings = { lengths, smoothingDays, mode: String(data.get('mode')) as AverageMode };
-  if (persist({ ...workspace, averages }, 'Moving-average settings saved.')) {
-    view.setAverages(workspace.market, workspace.intervals[workspace.market], averages);
+  const active = workspace();
+  if (persist({ ...active, averages }, 'Moving-average settings saved.')) {
+    view.setAverages(active.market, active.intervals[active.market], averages);
   } else {
     renderAverageSettings();
   }
@@ -374,7 +438,7 @@ document.addEventListener('keydown', event => {
 
 byId('reset-view').addEventListener('click', view.resetView);
 byId('backup').addEventListener('click', () => {
-  const url = URL.createObjectURL(new Blob([encodeWorkspace(workspace)], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([encodeWorkspace(workspace())], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = 'tradingfew.workspace.json';
@@ -400,8 +464,14 @@ restoreFile.addEventListener('change', async () => {
   }
 });
 
+function renderLayoutMenu() {
+  savedLayouts.replaceChildren(...Object.entries(catalog.layouts).map(([id, layout]) => new Option(layout.name, id)));
+  savedLayouts.value = catalog.activeId;
+  layoutName.value = workspace().name;
+}
+
 function renderWorkspace() {
-  layoutName.value = workspace.name;
+  renderLayoutMenu();
   resetDrawingInteraction();
   renderAverageSettings();
   renderMarket();

@@ -25,8 +25,10 @@ export type Workspace = {
   averages: AverageSettings;
   drawings: Record<Market, Drawing[]>;
 };
+export type LayoutCatalog = { activeId: string; layouts: Record<string, Workspace> };
 
 const FORMAT = 'tradingfew.workspace';
+const CATALOG_FORMAT = 'tradingfew.layouts';
 export const STORAGE_KEY = 'tradingfew.workspace';
 export const MAX_BACKUP_SIZE = 4_000_000;
 const byteSize = (data: string) => new TextEncoder().encode(data).length;
@@ -48,6 +50,24 @@ export function validAnchors(type: DrawingType, anchors: Anchor[]) {
 
 export const encodeWorkspace = (workspace: Workspace, spacing?: number) =>
   JSON.stringify({ format: FORMAT, version: 1, workspace }, null, spacing);
+
+export function activeWorkspace(catalog: LayoutCatalog): Workspace {
+  return catalog.layouts[catalog.activeId];
+}
+
+export function updateActiveLayout(catalog: LayoutCatalog, workspace: Workspace): LayoutCatalog {
+  return { ...catalog, layouts: { ...catalog.layouts, [catalog.activeId]: workspace } };
+}
+
+export function addLayout(catalog: LayoutCatalog, id: string): LayoutCatalog {
+  const names = new Set(Object.values(catalog.layouts).map(workspace => workspace.name));
+  let serial = 1;
+  while (names.has(`Layout ${serial}`)) serial++;
+  return {
+    activeId: id,
+    layouts: { ...catalog.layouts, [id]: { ...defaultWorkspace(), name: `Layout ${serial}` } },
+  };
+}
 
 function requireValid(condition: unknown, detail: string): asserts condition {
   if (!condition) throw new Error(detail);
@@ -86,17 +106,8 @@ function readDrawings(value: unknown): Drawing[] {
   });
 }
 
-export function decodeWorkspace(json: string): Workspace {
-  requireValid(byteSize(json) <= MAX_BACKUP_SIZE, 'This backup exceeds the import size limit.');
-  let input: unknown;
-  try {
-    input = JSON.parse(json);
-  } catch {
-    throw new Error('The backup is not valid JSON.');
-  }
-  const envelope = record(input, 'The backup is malformed.');
-  requireValid(envelope.format === FORMAT && envelope.version === 1, 'This backup format or version is unsupported.');
-  const { name, market, intervals, averages, drawings } = record(envelope.workspace, 'The backup has no workspace.');
+function readWorkspacePayload(payload: unknown): Workspace {
+  const { name, market, intervals, averages, drawings } = record(payload, 'The backup has no workspace.');
   requireValid(typeof name === 'string' && name.trim().length > 0 && name.length <= 48, 'The layout name is invalid.');
   requireValid(market === 'BTCUSDT' || market === 'XAUUSD', 'The selected symbol is unsupported.');
   const periods = record(intervals, 'The chart timeframes are missing.');
@@ -117,13 +128,42 @@ export function decodeWorkspace(json: string): Workspace {
   };
 }
 
-export function saveWorkspace(storage: Pick<Storage, 'setItem'>, workspace: Workspace) {
-  const data = encodeWorkspace(workspace);
-  requireValid(byteSize(data) <= MAX_BACKUP_SIZE, 'The layout exceeds the available backup size.');
-  storage.setItem(STORAGE_KEY, data);
+function decodeWorkspaceEnvelope(envelope: Record<string, unknown>) {
+  requireValid(envelope.format === FORMAT && envelope.version === 1, 'This backup format or version is unsupported.');
+  return readWorkspacePayload(envelope.workspace);
 }
 
-export function readWorkspace(storage: Pick<Storage, 'getItem'>) {
+export function decodeWorkspace(json: string): Workspace {
+  requireValid(byteSize(json) <= MAX_BACKUP_SIZE, 'This backup exceeds the import size limit.');
+  let input: unknown;
+  try {
+    input = JSON.parse(json);
+  } catch {
+    throw new Error('The backup is not valid JSON.');
+  }
+  return decodeWorkspaceEnvelope(record(input, 'The backup is malformed.'));
+}
+
+export const defaultCatalog = (workspace = defaultWorkspace()): LayoutCatalog =>
+  ({ activeId: 'initial', layouts: { initial: workspace } });
+
+export function saveLayoutCatalog(storage: Pick<Storage, 'setItem'>, catalog: LayoutCatalog) {
+  requireValid(byteSize(encodeWorkspace(activeWorkspace(catalog))) <= MAX_BACKUP_SIZE,
+    'The layout exceeds the available backup size.');
+  storage.setItem(STORAGE_KEY, JSON.stringify({ format: CATALOG_FORMAT, version: 1, ...catalog }));
+}
+
+export function readLayoutCatalog(storage: Pick<Storage, 'getItem'>): LayoutCatalog {
   const raw = storage.getItem(STORAGE_KEY);
-  return raw === null ? defaultWorkspace() : decodeWorkspace(raw);
+  if (raw === null) return defaultCatalog();
+  const envelope = record(JSON.parse(raw), 'The local layout data is malformed.');
+  if (envelope.format === FORMAT) return defaultCatalog(decodeWorkspaceEnvelope(envelope));
+  const { format, version, activeId, layouts } = envelope;
+  requireValid(format === CATALOG_FORMAT && version === 1, 'The local layout version is unsupported.');
+  const entries = record(layouts, 'The local layouts are missing.');
+  requireValid(typeof activeId === 'string' && Object.hasOwn(entries, activeId), 'The active layout is missing.');
+  return {
+    activeId,
+    layouts: Object.fromEntries(Object.entries(entries).map(([id, value]) => [id, readWorkspacePayload(value)])),
+  };
 }

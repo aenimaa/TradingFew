@@ -11,8 +11,11 @@
     <header class="topbar">
       <a class="brand" href="./" aria-label="TradingFew home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>TradingFew</a>
       <div class="layout-name">
-        <label for="layout-name">Layout</label>
-        <input id="layout-name" maxlength="48" autocomplete="off" spellcheck="false">
+        <label for="saved-layouts">Layouts</label>
+        <select id="saved-layouts"></select>
+        <label for="layout-name">Name</label>
+        <input id="layout-name" aria-label="Layout name" maxlength="48" autocomplete="off" spellcheck="false">
+        <button id="new-layout" type="button">New layout</button>
       </div>
       <div class="workspace-actions">
         <button id="backup" type="button">Export backup</button>
@@ -30,6 +33,7 @@
           <div class="chart-quote">
             <strong id="last-price"></strong>
             <span id="market-change"></span>
+            <div class="quote-as-of"><span id="quote-status">Synthetic close</span><time id="quote-time" aria-label="Quote update time"></time></div>
           </div>
         </div>
         <div class="chart-controls">
@@ -57,6 +61,10 @@
         <section class="panel">
           <h2>Watchlist</h2>
           <div id="watchlist" class="watchlist"></div>
+        </section>
+        <section class="panel" aria-labelledby="news-heading">
+          <div class="panel-heading"><h2 id="news-heading">Headlines</h2><span class="news-source">Synthetic</span></div>
+          <div id="news" class="news" aria-live="polite"></div>
         </section>
         <section class="panel averages">
           <h2>Moving averages</h2>

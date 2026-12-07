@@ -3,10 +3,16 @@ import test from 'node:test';
 import { calculateAverages, crossoverSignals } from '../src/averages.ts';
 import { DAY, HISTORY } from '../src/market.ts';
 import {
-  decodeWorkspace, defaultWorkspace, DRAWING_TYPES, encodeWorkspace, readWorkspace, saveWorkspace, STORAGE_KEY,
+  activeWorkspace, addLayout, decodeWorkspace, defaultCatalog, defaultWorkspace, DRAWING_TYPES,
+  encodeWorkspace, readLayoutCatalog, saveLayoutCatalog, STORAGE_KEY, updateActiveLayout,
 } from '../src/workspace.ts';
 
 const date = Date.UTC(2026, 8, 1) / 1000;
+const memoryStorage = (items = new Map()) => ({
+  getItem: key => items.get(key) ?? null,
+  setItem: (key, value) => items.set(key, value),
+});
+const readActive = storage => activeWorkspace(readLayoutCatalog(storage));
 
 function fixtureDrawings(market, count) {
   const types = Object.keys(DRAWING_TYPES);
@@ -27,21 +33,20 @@ for (const count of [31, 100]) {
     const workspace = defaultWorkspace();
     workspace.drawings.BTCUSDT = fixtureDrawings('BTC', count);
     workspace.drawings.XAUUSD = fixtureDrawings('XAU', 2);
-    const browser = new Map();
-    const freshBrowser = new Map();
-    const storage = map => ({ getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) });
-    saveWorkspace(storage(browser), workspace);
-    const reopened = readWorkspace(storage(browser));
+    const browser = memoryStorage();
+    const freshBrowser = memoryStorage();
+    saveLayoutCatalog(browser, defaultCatalog(workspace));
+    const reopened = readActive(browser);
     assert.deepEqual(reopened, workspace);
     reopened.drawings.BTCUSDT[0].anchors[0].price += 33;
     reopened.drawings.BTCUSDT[0].style.color = '#236899';
     const backup = encodeWorkspace(reopened);
-    assert.equal(readWorkspace(storage(freshBrowser)).drawings.BTCUSDT.length, 0);
-    saveWorkspace(storage(freshBrowser), decodeWorkspace(backup));
-    const restored = readWorkspace(storage(freshBrowser));
+    assert.equal(readActive(freshBrowser).drawings.BTCUSDT.length, 0);
+    saveLayoutCatalog(freshBrowser, defaultCatalog(decodeWorkspace(backup)));
+    const restored = readActive(freshBrowser);
     assert.deepEqual(restored, reopened);
     assert.deepEqual(restored.drawings.XAUUSD, workspace.drawings.XAUUSD);
-    assert.equal(readWorkspace(storage(browser)).drawings.BTCUSDT[0].anchors[0].price, 65_000);
+    assert.equal(readActive(browser).drawings.BTCUSDT[0].anchors[0].price, 65_000);
     assert.equal(restored.drawings.BTCUSDT.length, count);
   });
 }
@@ -68,10 +73,30 @@ test('rejects malformed or unsupported import without replacing known-good data'
   for (const corrupt of invalidCases) {
     const input = JSON.parse(backup);
     corrupt(input);
-    assert.throws(() => saveWorkspace(storage, decodeWorkspace(JSON.stringify(input))));
-    assert.deepEqual(readWorkspace(storage), original);
+    assert.throws(() => saveLayoutCatalog(storage, defaultCatalog(decodeWorkspace(JSON.stringify(input)))));
+    assert.deepEqual(readActive(storage), original);
   }
   assert.throws(() => decodeWorkspace('{"format":'));
+});
+
+test('upgrades a version 1 browser save and restores a version 1 backup only into the active layout', () => {
+  const legacy = defaultWorkspace();
+  legacy.name = 'Legacy layout';
+  legacy.market = 'XAUUSD';
+  legacy.drawings.XAUUSD = fixtureDrawings('XAU', 2);
+  const v1 = encodeWorkspace(legacy);
+  const storage = memoryStorage(new Map([[STORAGE_KEY, v1]]));
+  const migrated = readLayoutCatalog(storage);
+  assert.deepEqual(activeWorkspace(migrated), legacy);
+  const twoLayouts = addLayout(migrated, 'second');
+  assert.equal(activeWorkspace(twoLayouts).drawings.XAUUSD.length, 0);
+  const restored = { ...decodeWorkspace(v1), name: 'Restore target', market: 'BTCUSDT' };
+  restored.drawings.BTCUSDT = fixtureDrawings('BTC', 5);
+  saveLayoutCatalog(storage, updateActiveLayout(twoLayouts, restored));
+  const reopened = readLayoutCatalog(storage);
+  assert.deepEqual(activeWorkspace(reopened), restored);
+  assert.deepEqual(activeWorkspace({ ...reopened, activeId: migrated.activeId }), legacy);
+  assert.deepEqual(decodeWorkspace(encodeWorkspace(activeWorkspace(reopened))), restored);
 });
 
 test('synthetic weeks aggregate seven completed daily sessions and fixtures differ by market', () => {

@@ -15,6 +15,7 @@ await mkdir(output, { recursive: true });
 // Use the shared, pinned MCP CLI as this project's own stdio server with isolated Chrome sessions.
 const server = spawn(process.execPath, [
   cli, '--browser=chrome', '--headless', '--isolated', '--sandbox',
+  '--allowed-origins=http://127.0.0.1:5173',
   '--viewport-size=1440x950', `--output-dir=${output}`, '--snapshot-mode=none',
 ], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
 const lines = createInterface({ input: server.stdout });
@@ -57,10 +58,19 @@ async function call(name, args = {}) {
   return summary;
 }
 
-async function createAndExport(page, { url, count, backup, screenshot }) {
+async function activeBackup(page) {
+  return page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem('tradingfew.workspace'));
+    return saved?.format === 'tradingfew.layouts'
+      ? { format: 'tradingfew.workspace', version: 1, workspace: saved.layouts[saved.activeId] }
+      : saved;
+  });
+}
+
+async function createAndExport(page, { url, count, backup, screenshot }, activeBackup) {
   page.setDefaultTimeout(8000);
   const check = (condition, label) => { if (!condition) throw new Error(label); };
-  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('tradingfew.workspace')));
+  const stored = () => activeBackup(page);
   const status = page.getByRole('status');
   const countText = () => page.locator('#drawing-count').textContent();
   const charts = page.locator('#chart');
@@ -169,10 +179,10 @@ async function createAndExport(page, { url, count, backup, screenshot }) {
   return `Created ${count} drawings, edited all five tool types, dragged a channel anchor, reloaded, and exported.`;
 }
 
-async function restoreFresh(page, { url, count, backup, backupData }) {
+async function restoreFresh(page, { url, count, backup, backupData }, activeBackup) {
   page.setDefaultTimeout(8000);
   const check = (condition, label) => { if (!condition) throw new Error(label); };
-  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('tradingfew.workspace')));
+  const stored = () => activeBackup(page);
   const countText = () => page.locator('#drawing-count').textContent();
   const runtimeErrors = [];
   page.on('pageerror', error => runtimeErrors.push(error.message));
@@ -205,24 +215,147 @@ async function restoreFresh(page, { url, count, backup, backupData }) {
   return `Restored ${count} drawings in an empty profile and verified anchor and style edits across reload.`;
 }
 
+async function pilot(page, { url, screenshot }, activeBackup) {
+  page.setDefaultTimeout(8000);
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  const runtimeErrors = [];
+  page.on('pageerror', error => runtimeErrors.push(error.message));
+  page.on('console', entry => { if (entry.type() === 'error') runtimeErrors.push(entry.text()); });
+  const legacy = {
+    format: 'tradingfew.workspace', version: 1,
+    workspace: {
+      name: 'Legacy pilot', market: 'BTCUSDT', intervals: { BTCUSDT: 'D', XAUUSD: 'W' },
+      averages: { lengths: [20, 50, 100, 200], mode: 'chart', smoothingDays: 0 },
+      drawings: {
+        BTCUSDT: [{
+          id: 'legacy-level', type: 'level', anchors: [{ time: Date.UTC(2026, 8, 12) / 1000, price: 54_500 }],
+          label: 'Legacy level', style: { color: '#62d8bd', width: 1, dashed: false },
+        }],
+        XAUUSD: [],
+      },
+    },
+  };
+  await page.goto(url);
+  check(await activeBackup(page) === null, 'The pilot must start in a fresh profile.');
+  await page.evaluate(value => localStorage.setItem('tradingfew.workspace', JSON.stringify(value)), legacy);
+  await page.reload();
+  const chooser = page.getByLabel('Layouts', { exact: true });
+  const layoutName = page.getByLabel('Layout name', { exact: true });
+  const price = page.locator('#last-price');
+  const update = page.locator('#quote-time');
+  const news = page.locator('#news');
+  const count = page.locator('#drawing-count');
+  const object = page.getByLabel('Drawing object');
+  const status = page.locator('#status');
+  const btcQuote = await price.textContent();
+  const btcTime = await update.getAttribute('datetime');
+  const btcHeadlines = await news.textContent();
+  check(await layoutName.inputValue() === 'Legacy pilot' && await count.textContent() === '1', 'Version 1 local storage did not open.');
+  check(await news.locator('li').count() === 2, 'BTC headline count was incorrect.');
+  check(btcHeadlines.includes('TradingFew demo desk') && await news.locator('time[datetime]').count() === 2,
+    'Headlines need publisher and date.');
+  check(await page.locator('#quote-status').textContent() === 'Synthetic close' && (await update.textContent()).endsWith('UTC'),
+    'The quote needs a visible synthetic status and UTC timestamp.');
+
+  async function enterDrawing({ tool, points, label, values, dashed = false }) {
+    const chart = await page.locator('#chart').boundingBox();
+    const dateField = i => page.getByLabel(`Anchor ${i + 1} date`, { exact: true });
+    const priceField = i => page.getByLabel(`Anchor ${i + 1} price`, { exact: true });
+    const start = Date.now();
+    await page.getByRole('button', { name: tool, exact: true }).click();
+    for (const [x, y] of points) await page.mouse.click(chart.x + x * chart.width, chart.y + y * chart.height);
+    await page.getByLabel('Label', { exact: true }).fill(label);
+    for (const [i, [date, anchorPrice]] of values.entries()) {
+      await dateField(i).fill(date);
+      await priceField(i).fill(anchorPrice);
+    }
+    if (dashed) await page.getByLabel('Stroke', { exact: true }).selectOption('dashed');
+    await page.getByRole('button', { name: 'Save drawing' }).click();
+    await status.filter({ hasText: 'Drawing changes saved.' }).waitFor();
+    const saved = Date.now();
+
+    await page.reload();
+    await object.selectOption({ label });
+    check(await page.getByLabel('Label', { exact: true }).inputValue() === label, `Lost label for ${label}.`);
+    for (const [i, [date, anchorPrice]] of values.entries()) {
+      check(await dateField(i).inputValue() === date, `Lost anchor date for ${label}.`);
+      check(await priceField(i).inputValue() === anchorPrice, `Lost anchor price for ${label}.`);
+    }
+    if (dashed) check(await page.getByLabel('Stroke', { exact: true }).inputValue() === 'dashed', 'Lost the dashed stroke.');
+    return { inputMs: saved - start, verificationMs: Date.now() - saved };
+  }
+
+  const btc = await enterDrawing({
+    tool: 'Zone', label: 'Pilot BTC zone', points: [[0.35, 0.39], [0.55, 0.49]],
+    values: [['2026-09-10', '56000'], ['2026-10-05', '57300']],
+  });
+  await page.screenshot({ path: screenshot });
+  await page.getByRole('button', { name: /XAUUSD/ }).click();
+  const goldQuote = await price.textContent();
+  const goldTime = await update.getAttribute('datetime');
+  check(await page.locator('#market-symbol').textContent() === 'XAUUSD' && goldQuote !== btcQuote && goldTime !== btcTime,
+    'Gold retained the Bitcoin quote or timestamp.');
+  check(await news.textContent() === 'No synthetic headlines for XAUUSD.' && await news.locator('li').count() === 0,
+    'Gold must open with its intentional headline empty state.');
+  check(await count.textContent() === '0', 'Gold retained Bitcoin drawings.');
+  const gold = await enterDrawing({
+    tool: 'Level', label: 'Pilot gold level', points: [[0.4, 0.37]],
+    values: [['2026-09-21', '2450']], dashed: true,
+  });
+  check(await page.locator('#market-symbol').textContent() === 'XAUUSD' && await price.textContent() === goldQuote,
+    'Reload lost the gold watchlist selection.');
+  await page.getByRole('button', { name: /BTCUSDT/ }).click();
+  check(await price.textContent() === btcQuote && await update.getAttribute('datetime') === btcTime, 'Bitcoin quote did not return.');
+  check(await news.textContent() === btcHeadlines && await count.textContent() === '2', 'Bitcoin headlines or drawings did not return.');
+  const original = JSON.stringify(await activeBackup(page));
+
+  await page.getByRole('button', { name: 'New layout' }).click();
+  await layoutName.fill('Second study');
+  await layoutName.press('Tab');
+  check(await count.textContent() === '0', 'The new layout copied drawings from the old layout.');
+  await page.getByLabel('Length 1', { exact: true }).fill('27');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await page.getByRole('button', { name: /XAUUSD/ }).click();
+  await page.reload();
+  check(await layoutName.inputValue() === 'Second study' && await page.locator('#market-symbol').textContent() === 'XAUUSD',
+    'The second layout name or active symbol was lost on reload.');
+  check(await page.getByLabel('Length 1', { exact: true }).inputValue() === '27', 'The second layout lost its indicator settings.');
+  await chooser.selectOption({ label: 'Legacy pilot' });
+  check(JSON.stringify(await activeBackup(page)) === original, 'Switching layouts changed the earlier layout.');
+  await chooser.selectOption({ label: 'Second study' });
+  check(await page.getByLabel('Length 1', { exact: true }).inputValue() === '27', 'Switching layouts mixed indicator settings.');
+  await page.getByLabel('Workspace backup file', { exact: true }).setInputFiles({
+    name: 'legacy-v1.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...legacy, workspace: { ...legacy.workspace, name: 'Restored legacy' } })),
+  });
+  await status.filter({ hasText: 'Workspace backup restored.' }).waitFor();
+  check(await layoutName.inputValue() === 'Restored legacy' && await count.textContent() === '1', 'V1 file restore failed.');
+  await chooser.selectOption({ label: 'Legacy pilot' });
+  check(JSON.stringify(await activeBackup(page)) === original, 'V1 restore altered the inactive layout.');
+  check(runtimeErrors.length === 0, runtimeErrors.join('\n'));
+  return { pilot: 'Quote and headline switching, named layouts, legacy browser state, and version 1 restore passed.', btc, gold };
+}
+
 try {
   await request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'tradingfew', version: '0.1.0' } });
   server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const { tools } = await request('tools/list');
   const run = tools.find(tool => /^browser_run_code(?:_unsafe)?$/.test(tool.name));
   assert.ok(run, 'The configured Playwright MCP has no browser code tool.');
+  const runScenario = (scenario, settings) => call(run.name, {
+    code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)}, ${activeBackup.toString()})`,
+  });
   for (const count of [31, 100]) {
     const backup = join(output, `feasibility-${count}.json`);
     const screenshot = count === 31 ? join(output, 'feasibility.png') : '';
-    const runScenario = (scenario, settings) => call(run.name, {
-      code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)})`,
-    });
     console.log(await runScenario(createAndExport, { url, count, backup, screenshot }));
     await call('browser_close');
     const backupData = JSON.parse(await readFile(backup, 'utf8'));
     console.log(await runScenario(restoreFresh, { url, count, backup, backupData }));
     await call('browser_close');
   }
+  console.log(await runScenario(pilot, { url, screenshot: join(output, 'pilot.png') }));
+  await call('browser_close');
 } finally {
   server.stdin.end();
 }

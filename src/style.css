@@ -50,7 +50,7 @@ strong, input[type="number"], .market-entry, .chart-footer, #drawing-count { fon
 .layout-name, .workspace-actions { display: flex; align-items: center; gap: .5rem; }
 .layout-name { margin-right: auto; }
 .layout-name label { font-size: .77rem; color: var(--muted); }
-.layout-name input { width: clamp(7rem, 17vw, 15rem); font-size: .83rem; }
+.layout-name input, .layout-name select { width: clamp(6.5rem, 13vw, 12rem); font-size: .83rem; }
 
 .workspace { max-width: 1540px; margin: auto; display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; padding: 14px 20px 0; align-items: start; }
 .study, .inspector { min-width: 0; }
@@ -63,6 +63,9 @@ h1 { margin: .32rem 0 0; font-size: clamp(1.24rem, 2.2vw, 1.85rem); font-weight:
 .chart-quote { display: grid; justify-items: end; gap: .2rem; white-space: nowrap; }
 .chart-quote strong { font-size: clamp(1rem, 2vw, 1.55rem); font-weight: 650; }
 .chart-quote span { font-size: .76rem; }
+.quote-as-of { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .12rem .48rem; white-space: normal; color: var(--muted); }
+.quote-as-of span, .quote-as-of time { font-size: .7rem; }
+.quote-as-of time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 [data-direction="up"] { color: var(--up); }
 [data-direction="down"] { color: var(--down); }
 .chart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .34rem .75rem; background: #1d2325; border-block: 1px solid var(--border); padding: 7px 10px; }
@@ -88,6 +91,13 @@ h1 { margin: .32rem 0 0; font-size: clamp(1.24rem, 2.2vw, 1.85rem); font-weight:
 .watchlist button small { color: var(--muted); }
 .watchlist button small[data-direction="up"] { color: var(--up); }
 .watchlist button small[data-direction="down"] { color: var(--down); }
+.news-source, .news li div, .news > p { font-size: .72rem; color: var(--muted); }
+.news ul { list-style: none; margin: 0; padding: 0; }
+.news p { margin: 0; line-height: 1.36; }
+.news li { padding-block: .42rem; }
+.news li + li { border-top: 1px solid var(--border); }
+.news li div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .5rem; margin-top: .2rem; }
+.news li p { font-size: .81rem; }
 form { display: grid; gap: .62rem; }
 form label { display: grid; gap: .25rem; font-size: .73rem; color: var(--muted); }
 form input, form select { font-size: .8rem; }
@@ -123,4 +133,5 @@ form input, form select { font-size: .8rem; }
   .inspector { grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); align-items: start; }
   .chart { height: clamp(350px, 60vh, 700px); }
   .topbar { gap: .6rem; flex-wrap: wrap; }
+  .layout-name { flex-wrap: wrap; }
 }
