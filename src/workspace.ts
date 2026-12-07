@@ -1,0 +1,129 @@
+import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageSettings } from './averages.ts';
+import { DAY, type Interval, type Market } from './market.ts';
+
+export const DRAWING_TYPES = {
+  zone: { label: 'Price zone', points: 2 },
+  level: { label: 'Level', points: 1 },
+  trend: { label: 'Trend line', points: 2 },
+  fib: { label: 'Fib retracement', points: 2 },
+  channel: { label: 'Parallel channel', points: 3 },
+} as const;
+
+export type DrawingType = keyof typeof DRAWING_TYPES;
+export type Anchor = { time: number; price: number };
+export type Drawing = {
+  id: string;
+  type: DrawingType;
+  anchors: Anchor[];
+  label: string;
+  style: { color: string; width: number; dashed: boolean };
+};
+export type Workspace = {
+  name: string;
+  market: Market;
+  intervals: Record<Market, Interval>;
+  averages: AverageSettings;
+  drawings: Record<Market, Drawing[]>;
+};
+
+const FORMAT = 'tradingfew.workspace';
+export const STORAGE_KEY = 'tradingfew.workspace';
+export const MAX_BACKUP_SIZE = 4_000_000;
+const byteSize = (data: string) => new TextEncoder().encode(data).length;
+export const defaultWorkspace = (): Workspace => ({
+  name: 'Market study',
+  market: 'BTCUSDT',
+  intervals: { BTCUSDT: 'D', XAUUSD: 'W' },
+  averages: { lengths: [20, 50, 100, 200], mode: 'chart', smoothingDays: 0 },
+  drawings: { BTCUSDT: [], XAUUSD: [] },
+});
+
+export function validAnchors(type: DrawingType, anchors: Anchor[]) {
+  return anchors.length === DRAWING_TYPES[type].points
+    && anchors.every(({ time, price }) => Number.isInteger(time) && time % DAY === 0
+      && time >= 0 && time <= Date.UTC(2100, 0, 1) / 1000
+      && Number.isFinite(price) && price > 0 && price <= 1e9)
+    && (type !== 'channel' || anchors[0].time !== anchors[1].time);
+}
+
+export const encodeWorkspace = (workspace: Workspace, spacing?: number) =>
+  JSON.stringify({ format: FORMAT, version: 1, workspace }, null, spacing);
+
+function requireValid(condition: unknown, detail: string): asserts condition {
+  if (!condition) throw new Error(detail);
+}
+
+function record(input: unknown, detail: string): Record<string, unknown> {
+  requireValid(input && typeof input === 'object' && !Array.isArray(input), detail);
+  return input as Record<string, unknown>;
+}
+
+const integerBetween = (value: unknown, minimum: number, maximum: number): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= maximum;
+
+function readDrawings(value: unknown): Drawing[] {
+  requireValid(Array.isArray(value), 'The backup is missing a drawing list.');
+  const ids = new Set<string>();
+  return value.map(input => {
+    const { id, type, anchors, label, style } = record(input, 'A drawing is malformed.');
+    requireValid(typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id) && !ids.has(id),
+      'A drawing ID is invalid or duplicated.');
+    requireValid(typeof type === 'string' && Object.hasOwn(DRAWING_TYPES, type), 'A drawing tool is unsupported.');
+    requireValid(typeof label === 'string' && label.length <= 80, 'A drawing label is invalid.');
+    requireValid(Array.isArray(anchors), 'A drawing is missing its anchors.');
+    const points = anchors.map(point => {
+      const { time, price } = record(point, 'A drawing anchor is malformed.');
+      requireValid(typeof time === 'number' && typeof price === 'number', 'A drawing anchor is invalid.');
+      return { time, price };
+    });
+    const drawingType = type as DrawingType;
+    requireValid(validAnchors(drawingType, points), 'A drawing has invalid time or price anchors.');
+    const { color, width, dashed } = record(style, 'A drawing style is malformed.');
+    requireValid(typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)
+      && integerBetween(width, 1, 5) && typeof dashed === 'boolean', 'A drawing style is invalid.');
+    ids.add(id);
+    return { id, type: drawingType, anchors: points, label, style: { color, width, dashed } };
+  });
+}
+
+export function decodeWorkspace(json: string): Workspace {
+  requireValid(byteSize(json) <= MAX_BACKUP_SIZE, 'This backup exceeds the import size limit.');
+  let input: unknown;
+  try {
+    input = JSON.parse(json);
+  } catch {
+    throw new Error('The backup is not valid JSON.');
+  }
+  const envelope = record(input, 'The backup is malformed.');
+  requireValid(envelope.format === FORMAT && envelope.version === 1, 'This backup format or version is unsupported.');
+  const { name, market, intervals, averages, drawings } = record(envelope.workspace, 'The backup has no workspace.');
+  requireValid(typeof name === 'string' && name.trim().length > 0 && name.length <= 48, 'The layout name is invalid.');
+  requireValid(market === 'BTCUSDT' || market === 'XAUUSD', 'The selected symbol is unsupported.');
+  const periods = record(intervals, 'The chart timeframes are missing.');
+  requireValid((periods.BTCUSDT === 'D' || periods.BTCUSDT === 'W')
+    && (periods.XAUUSD === 'D' || periods.XAUUSD === 'W'), 'A chart timeframe is invalid.');
+  const { lengths, mode, smoothingDays } = record(averages, 'The indicator settings are missing.');
+  requireValid(Array.isArray(lengths) && lengths.length === 4 && lengths.every(value => integerBetween(value, 1, MAX_LENGTH)),
+    'The moving-average lengths are invalid.');
+  requireValid(mode === 'chart' || mode === 'D' || mode === 'W', 'The indicator timeframe is invalid.');
+  requireValid(integerBetween(smoothingDays, 0, MAX_SMOOTHING_DAYS), 'The smoothing window is invalid.');
+  const sets = record(drawings, 'The drawing lists are missing.');
+  return {
+    name,
+    market,
+    intervals: { BTCUSDT: periods.BTCUSDT, XAUUSD: periods.XAUUSD },
+    averages: { lengths: [lengths[0], lengths[1], lengths[2], lengths[3]], mode, smoothingDays },
+    drawings: { BTCUSDT: readDrawings(sets.BTCUSDT), XAUUSD: readDrawings(sets.XAUUSD) },
+  };
+}
+
+export function saveWorkspace(storage: Pick<Storage, 'setItem'>, workspace: Workspace) {
+  const data = encodeWorkspace(workspace);
+  requireValid(byteSize(data) <= MAX_BACKUP_SIZE, 'The layout exceeds the available backup size.');
+  storage.setItem(STORAGE_KEY, data);
+}
+
+export function readWorkspace(storage: Pick<Storage, 'getItem'>) {
+  const raw = storage.getItem(STORAGE_KEY);
+  return raw === null ? defaultWorkspace() : decodeWorkspace(raw);
+}

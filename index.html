@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#141718">
+    <link rel="icon" href="data:,">
+    <title>TradingFew</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="TradingFew home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>TradingFew</a>
+      <div class="layout-name">
+        <label for="layout-name">Layout</label>
+        <input id="layout-name" maxlength="48" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="workspace-actions">
+        <button id="backup" type="button">Export backup</button>
+        <button id="restore" type="button">Restore</button>
+        <input id="restore-file" type="file" accept=".json,application/json" aria-label="Workspace backup file" hidden>
+      </div>
+    </header>
+    <main class="workspace">
+      <section class="study" aria-label="Chart workspace">
+        <div class="chart-heading">
+          <div>
+            <div class="market-symbol"><span id="market-symbol"></span><span class="synthetic-tag">Synthetic data</span></div>
+            <h1 id="market-name"></h1>
+          </div>
+          <div class="chart-quote">
+            <strong id="last-price"></strong>
+            <span id="market-change"></span>
+          </div>
+        </div>
+        <div class="chart-controls">
+          <div class="segments" role="group" aria-label="Chart timeframe">
+            <button type="button" data-interval="D">1D</button>
+            <button type="button" data-interval="W">1W</button>
+          </div>
+          <div id="tools" class="tools" role="group" aria-label="Drawing tools">
+            <button type="button" data-tool="select">Select</button>
+            <button type="button" data-tool="zone">Zone</button>
+            <button type="button" data-tool="level">Level</button>
+            <button type="button" data-tool="trend">Trend line</button>
+            <button type="button" data-tool="fib">Fibonacci</button>
+            <button type="button" data-tool="channel">Channel</button>
+          </div>
+          <button type="button" class="fit" id="reset-view">Reset view</button>
+        </div>
+        <div id="chart" class="chart" aria-label="Interactive price chart"></div>
+        <div class="chart-footer">
+          <span id="drawing-guide"></span>
+          <span>TradingView Lightweight Charts™ Copyright (с) 2025 <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView, Inc.</a></span>
+        </div>
+      </section>
+      <aside class="inspector" aria-label="Workspace settings">
+        <section class="panel">
+          <h2>Watchlist</h2>
+          <div id="watchlist" class="watchlist"></div>
+        </section>
+        <section class="panel averages">
+          <h2>Moving averages</h2>
+          <form id="averages-form">
+            <div class="length-grid">
+              <label><span>Length 1</span><input name="length0" type="number" min="1" max="1000" required></label>
+              <label><span>Length 2</span><input name="length1" type="number" min="1" max="1000" required></label>
+              <label><span>Length 3</span><input name="length2" type="number" min="1" max="1000" required></label>
+              <label><span>Length 4</span><input name="length3" type="number" min="1" max="1000" required></label>
+            </div>
+            <div class="settings-grid">
+              <label><span id="calculation-label">Calculate on</span>
+                <select name="mode" aria-labelledby="calculation-label">
+                  <option value="chart">Chart timeframe</option><option value="D">Daily</option><option value="W">Weekly</option>
+                </select>
+              </label>
+              <label>Smoothing days<input name="smoothingDays" type="number" min="0" max="365" required></label>
+            </div>
+            <div class="form-footer"><span>SMMA · OHLC4 · 0 turns smoothing off</span><button type="submit">Apply</button></div>
+          </form>
+        </section>
+        <section class="panel drawing-panel">
+          <div class="panel-heading"><h2>Drawings</h2><output id="drawing-count" aria-label="Drawing count">0</output></div>
+          <label for="object-list" class="sr-only">Drawing object</label>
+          <select id="object-list"></select>
+          <form id="drawing-form" hidden>
+            <label>Label<input name="label" maxlength="80" autocomplete="off"></label>
+            <div class="style-grid">
+              <label>Color<input name="color" type="color"></label>
+              <label>Width<input name="width" type="number" min="1" max="5" required></label>
+              <label><span id="stroke-label">Stroke</span><select name="stroke" aria-labelledby="stroke-label"><option value="solid">Solid</option><option value="dashed">Dashed</option></select></label>
+            </div>
+            <div id="anchors" class="anchors"></div>
+            <div class="form-footer"><button id="delete-drawing" type="button">Delete</button><button type="submit">Save drawing</button></div>
+          </form>
+        </section>
+      </aside>
+    </main>
+    <footer class="statusbar"><p id="status" role="status" aria-live="polite"></p></footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

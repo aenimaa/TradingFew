@@ -1,0 +1,410 @@
+import './style.css';
+import { createStudy } from './chart.ts';
+import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
+import { closeDate, HISTORY, MARKETS, type Interval, type Market } from './market.ts';
+import {
+  decodeWorkspace, defaultWorkspace, DRAWING_TYPES, encodeWorkspace, MAX_BACKUP_SIZE,
+  readWorkspace, saveWorkspace, validAnchors, type Anchor, type Drawing, type DrawingType, type Workspace,
+} from './workspace.ts';
+
+const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const chartHost = byId<HTMLDivElement>('chart');
+const view = createStudy(chartHost);
+const layoutName = byId<HTMLInputElement>('layout-name');
+const objectList = byId<HTMLSelectElement>('object-list');
+const averageForm = byId<HTMLFormElement>('averages-form');
+const drawingForm = byId<HTMLFormElement>('drawing-form');
+const anchorsContainer = byId<HTMLDivElement>('anchors');
+const watchlist = byId<HTMLDivElement>('watchlist');
+const restoreFile = byId<HTMLInputElement>('restore-file');
+const status = byId<HTMLParagraphElement>('status');
+const tools = document.querySelectorAll<HTMLButtonElement>('[data-tool]');
+const intervalButtons = document.querySelectorAll<HTMLButtonElement>('[data-interval]');
+const currency = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const watchButtons = new Map<Market, HTMLButtonElement>();
+
+let workspace: Workspace;
+let selected: string | null = null;
+let tool: DrawingType | 'select' = 'select';
+let draft: Anchor[] = [];
+let drag: { pointerId: number; index: number; drawing: Drawing } | null = null;
+let restoreRequest = 0;
+
+function message(content: string, error = false) {
+  status.textContent = content;
+  status.dataset.error = String(error);
+}
+
+try {
+  workspace = readWorkspace(localStorage);
+  message('Changes are saved in this browser.');
+} catch {
+  workspace = defaultWorkspace();
+  message('The local layout could not be opened. You can restore a backup.', true);
+}
+
+function persist(next: Workspace, detail: string) {
+  try {
+    saveWorkspace(localStorage, next);
+  } catch {
+    message('The change could not be saved. Check browser storage and try again.', true);
+    return false;
+  }
+  workspace = next;
+  message(detail);
+  return true;
+}
+
+const drawings = () => workspace.drawings[workspace.market];
+const selectedDrawing = () => drawings().find(drawing => drawing.id === selected);
+
+function updateDrawings(next: Drawing[], detail: string) {
+  return persist({ ...workspace, drawings: { ...workspace.drawings, [workspace.market]: next } }, detail);
+}
+
+function saveDrawing(drawing: Drawing) {
+  const isNew = !drawings().some(item => item.id === drawing.id);
+  const next = isNew ? [...drawings(), drawing] : drawings().map(item => item.id === drawing.id ? drawing : item);
+  if (!updateDrawings(next, isNew ? 'Drawing added to this symbol.' : 'Drawing changes saved.')) return false;
+  selected = drawing.id;
+  renderDrawings();
+  return true;
+}
+
+function quote(market: Market) {
+  const bars = HISTORY[market].daily;
+  const current = bars[bars.length - 1].close;
+  const previous = bars[bars.length - 2].close;
+  const change = 100 * (current / previous - 1);
+  return {
+    price: currency.format(current),
+    change: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`,
+    direction: change >= 0 ? 'up' : 'down',
+  };
+}
+
+for (const market of Object.keys(MARKETS) as Market[]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  const identity = document.createElement('span');
+  const symbol = document.createElement('strong');
+  const source = document.createElement('small');
+  symbol.textContent = market;
+  source.textContent = MARKETS[market].source;
+  identity.append(symbol, source);
+  const values = document.createElement('span');
+  values.className = 'market-entry';
+  const price = document.createElement('span');
+  const change = document.createElement('small');
+  const itemQuote = quote(market);
+  price.textContent = itemQuote.price;
+  change.textContent = itemQuote.change;
+  change.dataset.direction = itemQuote.direction;
+  change.title = 'Synthetic daily change';
+  values.append(price, change);
+  button.append(identity, values);
+  button.addEventListener('click', () => {
+    if (market === workspace.market || !persist({ ...workspace, market }, `Opened ${market}.`)) return;
+    resetDrawingInteraction();
+    renderMarket();
+  });
+  watchlist.append(button);
+  watchButtons.set(market, button);
+}
+
+function renderMarket() {
+  const { market, intervals, averages } = workspace;
+  const { price, change, direction } = quote(market);
+  byId('market-symbol').textContent = market;
+  byId('market-name').textContent = MARKETS[market].name;
+  byId('last-price').textContent = price;
+  const changeElement = byId('market-change');
+  changeElement.textContent = `${change} daily`;
+  changeElement.dataset.direction = direction;
+  for (const [symbol, button] of watchButtons) button.setAttribute('aria-current', String(symbol === market));
+  for (const button of intervalButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.interval === intervals[market]));
+  }
+  view.draw(drawings(), selected);
+  view.setMarket(market, intervals[market], averages);
+  renderDrawings();
+}
+
+function renderAverageSettings() {
+  const { lengths, mode, smoothingDays } = workspace.averages;
+  lengths.forEach((value, index) => {
+    (averageForm.elements.namedItem(`length${index}`) as HTMLInputElement).value = String(value);
+  });
+  (averageForm.elements.namedItem('mode') as HTMLSelectElement).value = mode;
+  (averageForm.elements.namedItem('smoothingDays') as HTMLInputElement).value = String(smoothingDays);
+}
+
+function resetDrawingInteraction() {
+  selected = null;
+  drag = null;
+  setTool('select');
+}
+
+function setTool(next: typeof tool) {
+  tool = next;
+  draft = [];
+  renderTool();
+}
+
+function renderTool() {
+  for (const button of tools) button.setAttribute('aria-pressed', String(button.dataset.tool === tool));
+  chartHost.dataset.armed = String(tool !== 'select');
+  byId('drawing-guide').textContent = tool === 'select'
+    ? 'Select a drawing to edit its anchors.'
+    : `${DRAWING_TYPES[tool].label} · Place anchor ${draft.length + 1} of ${DRAWING_TYPES[tool].points}`;
+}
+
+function makeAnchorInput(index: number, anchor: Anchor) {
+  const row = document.createElement('div');
+  row.className = 'anchor-row';
+  const date = document.createElement('input');
+  date.type = 'date';
+  date.name = `date${index}`;
+  date.required = true;
+  date.value = closeDate(anchor.time);
+  const price = document.createElement('input');
+  price.type = 'number';
+  price.name = `price${index}`;
+  price.min = '0.00000001';
+  price.max = '1000000000';
+  price.step = 'any';
+  price.required = true;
+  price.value = String(anchor.price);
+  const dateLabel = document.createElement('label');
+  dateLabel.append(`Anchor ${index + 1} date`, date);
+  const priceLabel = document.createElement('label');
+  priceLabel.append(`Anchor ${index + 1} price`, price);
+  row.append(dateLabel, priceLabel);
+  return row;
+}
+
+function renderDrawings() {
+  const all = drawings();
+  byId('drawing-count').textContent = String(all.length);
+  objectList.replaceChildren(new Option(all.length ? 'Select a drawing' : 'No drawings for this symbol', ''));
+  for (const [index, drawing] of all.entries()) {
+    objectList.add(new Option(drawing.label || `${DRAWING_TYPES[drawing.type].label} ${index + 1}`, drawing.id));
+  }
+  objectList.value = selected ?? '';
+  objectList.disabled = all.length === 0;
+  const drawing = selectedDrawing();
+  drawingForm.hidden = !drawing;
+  if (drawing) {
+    (drawingForm.elements.namedItem('label') as HTMLInputElement).value = drawing.label;
+    (drawingForm.elements.namedItem('color') as HTMLInputElement).value = drawing.style.color;
+    (drawingForm.elements.namedItem('width') as HTMLInputElement).value = String(drawing.style.width);
+    (drawingForm.elements.namedItem('stroke') as HTMLSelectElement).value = drawing.style.dashed ? 'dashed' : 'solid';
+    anchorsContainer.replaceChildren(...drawing.anchors.map((anchor, index) => makeAnchorInput(index, anchor)));
+  }
+  view.draw(all, selected);
+}
+
+layoutName.addEventListener('change', () => {
+  const name = layoutName.value.trim();
+  if (name.length === 0 || !persist({ ...workspace, name }, 'Layout name saved.')) {
+    layoutName.value = workspace.name;
+    if (name.length === 0) message('Enter a layout name before saving.', true);
+  }
+});
+
+for (const button of intervalButtons) {
+  button.addEventListener('click', () => {
+    const interval = button.dataset.interval as Interval;
+    const { market, intervals } = workspace;
+    if (interval === intervals[market]) return;
+    if (persist({ ...workspace, intervals: { ...intervals, [market]: interval } }, 'Chart timeframe saved.')) {
+      resetDrawingInteraction();
+      renderMarket();
+    }
+  });
+}
+
+for (const button of tools) {
+  button.addEventListener('click', () => {
+    setTool(button.dataset.tool as typeof tool);
+    if (tool !== 'select') {
+      selected = null;
+      renderDrawings();
+    }
+  });
+}
+
+averageForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const data = new FormData(averageForm);
+  const readNumber = (name: string) => Number(data.get(name));
+  const lengths: AverageSettings['lengths'] = [readNumber('length0'), readNumber('length1'), readNumber('length2'), readNumber('length3')];
+  const smoothingDays = readNumber('smoothingDays');
+  if (lengths.some(value => !Number.isInteger(value) || value < 1 || value > MAX_LENGTH)
+    || !Number.isInteger(smoothingDays) || smoothingDays < 0 || smoothingDays > MAX_SMOOTHING_DAYS) return;
+  const averages: AverageSettings = { lengths, smoothingDays, mode: String(data.get('mode')) as AverageMode };
+  if (persist({ ...workspace, averages }, 'Moving-average settings saved.')) {
+    view.setAverages(workspace.market, workspace.intervals[workspace.market], averages);
+  } else {
+    renderAverageSettings();
+  }
+});
+
+objectList.addEventListener('change', () => {
+  selected = objectList.value || null;
+  setTool('select');
+  renderDrawings();
+});
+
+drawingForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const drawing = selectedDrawing();
+  if (!drawing) return;
+  const data = new FormData(drawingForm);
+  const anchors = drawing.anchors.map((_, index) => ({
+    time: Date.parse(`${data.get(`date${index}`)}T00:00:00Z`) / 1000,
+    price: Number(data.get(`price${index}`)),
+  }));
+  if (!validAnchors(drawing.type, anchors)) {
+    message('Check the anchor dates and prices. The channel baseline needs two different dates.', true);
+    return;
+  }
+  saveDrawing({
+    ...drawing,
+    anchors,
+    label: String(data.get('label')).trim(),
+    style: { color: String(data.get('color')), width: Number(data.get('width')), dashed: data.get('stroke') === 'dashed' },
+  });
+});
+
+byId('delete-drawing').addEventListener('click', () => {
+  if (selected && updateDrawings(drawings().filter(drawing => drawing.id !== selected), 'Drawing deleted.')) {
+    selected = null;
+    renderDrawings();
+  }
+});
+
+function pointerPoint(event: PointerEvent) {
+  const rect = chartHost.getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
+function createDrawingAt(anchor: Anchor) {
+  if (tool === 'select') return;
+  const anchors = [...draft, anchor];
+  if (anchors.length < DRAWING_TYPES[tool].points) {
+    if (tool === 'channel' && anchors.length === 2 && anchors[0].time === anchor.time) {
+      message('Place the second channel anchor on another date.', true);
+      return;
+    }
+    draft = anchors;
+    renderTool();
+    return;
+  }
+  if (!validAnchors(tool, anchors)) {
+    message('This placement falls outside the supported time or price range.', true);
+    return;
+  }
+  if (saveDrawing({
+    id: crypto.randomUUID(), type: tool, anchors, label: '',
+    style: { color: '#f3d37e', width: 2, dashed: tool === 'trend' },
+  })) setTool('select');
+}
+
+chartHost.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || drag) return;
+  const p = pointerPoint(event);
+  if (!view.inPane(p)) return;
+  if (tool !== 'select') {
+    event.preventDefault();
+    event.stopPropagation();
+    const anchor = view.anchorAt(p);
+    if (anchor) createDrawingAt(anchor);
+    return;
+  }
+  const hit = view.hit(p);
+  if (!hit) {
+    if (selected) {
+      selected = null;
+      renderDrawings();
+    }
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (hit.id !== selected) {
+    selected = hit.id;
+    renderDrawings();
+  }
+  const drawing = selectedDrawing();
+  if (drawing && hit.anchor !== undefined) {
+    drag = { pointerId: event.pointerId, index: hit.anchor, drawing };
+    chartHost.setPointerCapture(event.pointerId);
+  }
+}, true);
+
+chartHost.addEventListener('pointermove', event => {
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  event.stopPropagation();
+  const p = pointerPoint(event);
+  const anchor = view.inPane(p) ? view.anchorAt(p) : null;
+  if (!anchor) return;
+  const anchors = drag.drawing.anchors.map((point, index) => index === drag?.index ? anchor : point);
+  if (!validAnchors(drag.drawing.type, anchors)) return;
+  drag.drawing = { ...drag.drawing, anchors };
+  view.draw(drawings(), selected, drag.drawing);
+}, true);
+
+function finishDrag(event: PointerEvent) {
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  const moved = drag.drawing;
+  drag = null;
+  if (event.type === 'pointerup' && moved !== selectedDrawing() && saveDrawing(moved)) return;
+  view.draw(drawings(), selected);
+}
+chartHost.addEventListener('pointerup', finishDrag);
+chartHost.addEventListener('pointercancel', finishDrag);
+chartHost.addEventListener('lostpointercapture', finishDrag);
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || tool === 'select') return;
+  setTool('select');
+  message('Drawing placement canceled.');
+});
+
+byId('reset-view').addEventListener('click', view.resetView);
+byId('backup').addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([encodeWorkspace(workspace)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'tradingfew.workspace.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  message('Workspace backup exported.');
+});
+
+byId('restore').addEventListener('click', () => restoreFile.click());
+restoreFile.addEventListener('change', async () => {
+  const file = restoreFile.files?.[0];
+  restoreFile.value = '';
+  if (!file) return;
+  const request = ++restoreRequest;
+  try {
+    if (file.size > MAX_BACKUP_SIZE) throw new Error('This backup exceeds the import size limit.');
+    const restored = decodeWorkspace(await file.text());
+    if (request !== restoreRequest) return;
+    if (persist(restored, 'Workspace backup restored.')) renderWorkspace();
+  } catch (error) {
+    if (request !== restoreRequest) return;
+    message(`Restore failed. ${error instanceof Error ? error.message : 'The backup could not be read.'}`, true);
+  }
+});
+
+function renderWorkspace() {
+  layoutName.value = workspace.name;
+  resetDrawingInteraction();
+  renderAverageSettings();
+  renderMarket();
+}
+
+renderWorkspace();

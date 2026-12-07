@@ -1,0 +1,22 @@
+{
+  "name": "tradingfew",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --strictPort",
+    "check": "tsc --noEmit && node --test tests/*.test.mjs",
+    "build": "tsc --noEmit && vite build",
+    "check:browser": "node tests/browser-mcp.mjs",
+    "preview": "vite preview --host 127.0.0.1 --strictPort"
+  },
+  "dependencies": {
+    "lightweight-charts": "5.3.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "8.4.1"
+  }
+}

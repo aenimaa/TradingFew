@@ -1,0 +1,253 @@
+import {
+  CandlestickSeries, ColorType, CrosshairMode, LineSeries, createChart, createSeriesMarkers,
+  type IPrimitivePaneRenderer, type ISeriesPrimitive, type Logical, type SeriesAttachedParameter,
+  type SeriesMarker, type Time, type UTCTimestamp,
+} from 'lightweight-charts';
+import { AVERAGE_COLORS, calculateAverages, crossoverSignals, type AverageSettings } from './averages.ts';
+import { barsFor, DAY, HISTORY, WEEK, type Interval, type Market } from './market.ts';
+import type { Anchor, Drawing } from './workspace.ts';
+
+type Point = { x: number; y: number };
+type Line = { start: Point; end: Point; dashed?: boolean; label?: string };
+type Shape = { points: Point[]; lines: Line[]; fill?: Point[] };
+
+const point = (x: number, y: number): Point => ({ x, y });
+const line = (start: Point, end: Point): Line => ({ start, end });
+const RETRACEMENTS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+
+function shapeFor(drawing: Drawing, points: Point[], width: number): Shape {
+  const [a, b, c] = points;
+  switch (drawing.type) {
+    case 'level':
+      return { points, lines: [line(point(0, a.y), point(width, a.y))] };
+    case 'trend':
+      return { points, lines: [line(a, b)] };
+    case 'zone': {
+      const topRight = point(b.x, a.y);
+      const bottomLeft = point(a.x, b.y);
+      return {
+        points,
+        lines: [line(a, topRight), line(topRight, b), line(b, bottomLeft), line(bottomLeft, a)],
+        fill: [a, topRight, b, bottomLeft],
+      };
+    }
+    case 'fib':
+      return {
+        points,
+        lines: RETRACEMENTS.map(ratio => {
+          const y = a.y + (b.y - a.y) * ratio;
+          return { start: point(Math.min(a.x, b.x), y), end: point(Math.max(a.x, b.x), y), label: String(ratio) };
+        }),
+      };
+    case 'channel': {
+      const offset = c.y - (a.y + (b.y - a.y) * (c.x - a.x) / (b.x - a.x));
+      const farA = point(a.x, a.y + offset);
+      const farB = point(b.x, b.y + offset);
+      return {
+        points,
+        fill: [a, b, farB, farA],
+        lines: [line(a, b), line(farA, farB), {
+          start: point(a.x, a.y + offset / 2), end: point(b.x, b.y + offset / 2), dashed: true,
+        }],
+      };
+    }
+  }
+}
+
+function distanceToLine(p: Point, { start, end }: Line) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const squareLength = dx * dx + dy * dy;
+  const fraction = squareLength === 0 ? 0
+    : Math.max(0, Math.min(1, ((p.x - start.x) * dx + (p.y - start.y) * dy) / squareLength));
+  return Math.hypot(p.x - start.x - dx * fraction, p.y - start.y - dy * fraction);
+}
+
+function contains(p: Point, polygon: Point[]) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i], b = polygon[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)) inside = !inside;
+  }
+  return inside;
+}
+
+class DrawingLayer implements ISeriesPrimitive<Time> {
+  drawings: Drawing[] = [];
+  selected: string | null = null;
+  preview: Drawing | null = null;
+  requestUpdate: () => void = () => {};
+  private readonly views = [{ renderer: () => ({ draw: this.draw }) }];
+
+  constructor(private project: (anchor: Anchor) => Point | null, private paneWidth: () => number) {}
+
+  attached({ requestUpdate }: SeriesAttachedParameter<Time>) { this.requestUpdate = requestUpdate; }
+  detached() { this.requestUpdate = () => {}; }
+  paneViews() { return this.views; }
+
+  private geometry(drawing: Drawing) {
+    const points = drawing.anchors.map(this.project);
+    if (points.some(p => p === null)) return null;
+    return shapeFor(drawing, points as Point[], this.paneWidth());
+  }
+
+  hit(p: Point): { id: string; anchor?: number } | null {
+    const selected = this.drawings.find(drawing => drawing.id === this.selected);
+    if (selected) {
+      const anchor = selected.anchors.findIndex(value => {
+        const handle = this.project(value);
+        return handle !== null && Math.hypot(handle.x - p.x, handle.y - p.y) <= 9;
+      });
+      if (anchor !== -1) return { id: selected.id, anchor };
+    }
+    for (let index = this.drawings.length - 1; index >= 0; index--) {
+      const drawing = this.drawings[index];
+      const shape = this.geometry(drawing);
+      if (shape && (shape.lines.some(segment => distanceToLine(p, segment) <= 6)
+        || (shape.fill && contains(p, shape.fill)))) return { id: drawing.id };
+    }
+    return null;
+  }
+
+  private draw: IPrimitivePaneRenderer['draw'] = target => {
+    target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+      const render = (drawing: Drawing, selected: boolean) => {
+        const shape = this.geometry(drawing);
+        if (!shape) return;
+        const { color, width, dashed } = drawing.style;
+        context.save();
+        context.strokeStyle = color;
+        context.lineWidth = width;
+        context.font = '12px "Segoe UI", sans-serif';
+        if (shape.fill) {
+          context.fillStyle = `${color}22`;
+          context.beginPath();
+          shape.fill.forEach(({ x, y }, i) => i === 0 ? context.moveTo(x, y) : context.lineTo(x, y));
+          context.closePath();
+          context.fill();
+        }
+        context.fillStyle = color;
+        for (const segment of shape.lines) {
+          context.setLineDash(segment.dashed || dashed ? [6, 5] : []);
+          context.beginPath();
+          context.moveTo(segment.start.x, segment.start.y);
+          context.lineTo(segment.end.x, segment.end.y);
+          context.stroke();
+          if (segment.label) context.fillText(segment.label, segment.end.x + 5, segment.end.y - 3);
+        }
+        if (drawing.label) {
+          const { x, y } = shape.points[0];
+          context.fillText(drawing.label, Math.max(5, Math.min(x + 6, mediaSize.width - 90)), y - 7);
+        }
+        if (selected) {
+          for (const { x, y } of shape.points) {
+            context.setLineDash([]);
+            context.fillStyle = '#141718';
+            context.lineWidth = 2;
+            context.beginPath();
+            context.arc(x, y, 4, 0, 2 * Math.PI);
+            context.fill();
+            context.stroke();
+          }
+        }
+        context.restore();
+      };
+      for (const drawing of this.drawings) {
+        if (drawing.id !== this.selected) render(drawing, false);
+      }
+      const selected = this.preview ?? this.drawings.find(drawing => drawing.id === this.selected);
+      if (selected) render(selected, true);
+    });
+  };
+}
+
+export function createStudy(host: HTMLElement) {
+  const chart = createChart(host, {
+    autoSize: true,
+    layout: {
+      background: { type: ColorType.Solid, color: '#181d1f' },
+      textColor: '#a7b5b4',
+      fontFamily: '"Segoe UI", sans-serif',
+      attributionLogo: false,
+    },
+    grid: { vertLines: { color: '#242d2e' }, horzLines: { color: '#293334' } },
+    crosshair: { mode: CrosshairMode.Normal },
+    rightPriceScale: { borderColor: '#343d3f', minimumWidth: 74, scaleMargins: { top: 0.12, bottom: 0.12 } },
+    timeScale: { borderColor: '#343d3f', rightOffset: 6, fixLeftEdge: true },
+  });
+  const candles = chart.addSeries(CandlestickSeries, {
+    upColor: '#62cbb2', downColor: '#e69587', borderVisible: false,
+    wickUpColor: '#76d3bd', wickDownColor: '#ebaa9e',
+    priceLineVisible: true,
+  });
+  const averages = AVERAGE_COLORS.map(color => chart.addSeries(LineSeries, {
+    color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+    autoscaleInfoProvider: () => null,
+  }));
+  const markers = createSeriesMarkers(candles, [], { autoScale: false });
+  let first = 0;
+  let period = DAY;
+  let barCount = 0;
+  const scale = chart.timeScale();
+  const overlay = new DrawingLayer(anchor => {
+    const x = scale.logicalToCoordinate(((anchor.time - first) / period) as Logical);
+    const y = candles.priceToCoordinate(anchor.price);
+    return x === null || y === null ? null : point(x, y);
+  }, () => scale.width());
+  candles.attachPrimitive(overlay);
+
+  function resetView() {
+    chart.priceScale('right').applyOptions({ autoScale: true });
+    scale.setVisibleLogicalRange({ from: Math.max(0, barCount - 105), to: barCount + 5 });
+  }
+
+  function setAverages(market: Market, interval: Interval, settings: AverageSettings) {
+    const displayed = calculateAverages(HISTORY[market], interval, settings);
+    displayed.forEach((samples, index) => {
+      averages[index].setData(samples.map(({ time, value }) => ({ time: time as UTCTimestamp, value })));
+    });
+    const signals: SeriesMarker<Time>[] = crossoverSignals(displayed).map(signal => ({
+      time: signal.time as UTCTimestamp,
+      position: signal.up ? 'belowBar' : 'aboveBar',
+      color: AVERAGE_COLORS[signal.pair * 2],
+      shape: signal.up ? 'arrowUp' : 'arrowDown',
+      text: settings.lengths.slice(signal.pair * 2, signal.pair * 2 + 2).join('/'),
+      size: 0.75,
+    }));
+    markers.setMarkers(signals);
+  }
+
+  return {
+    resetView,
+    setAverages,
+    setMarket(market: Market, interval: Interval, settings: AverageSettings) {
+      const bars = barsFor(HISTORY[market], interval);
+      first = bars[0].time;
+      period = interval === 'D' ? DAY : WEEK;
+      barCount = bars.length;
+      markers.setMarkers([]);
+      for (const average of averages) average.setData([]);
+      candles.setData(bars.map(bar => ({ ...bar, time: bar.time as UTCTimestamp })));
+      setAverages(market, interval, settings);
+      resetView();
+    },
+    draw(drawings: Drawing[], selected: string | null, preview: Drawing | null = null) {
+      overlay.drawings = drawings;
+      overlay.selected = selected;
+      overlay.preview = preview;
+      overlay.requestUpdate();
+    },
+    hit: (p: Point) => overlay.hit(p),
+    inPane: (p: Point) => p.x >= 0 && p.y >= 0 && p.x < scale.width() && p.y < chart.panes()[0].getHeight(),
+    anchorAt(p: Point): Anchor | null {
+      const index = scale.coordinateToLogical(p.x);
+      const price = candles.coordinateToPrice(p.y);
+      if (index === null || price === null || price <= 0) return null;
+      // coordinateToLogical rounds to a candle. Recover the offset for anchors placed between weekly candles.
+      const center = scale.logicalToCoordinate(index);
+      const next = scale.logicalToCoordinate((index + 1) as Logical);
+      const fraction = center === null || next === null || next === center ? 0 : (p.x - center) / (next - center);
+      return { time: Math.round((first + (index + fraction) * period) / DAY) * DAY, price: Math.round(price * 100) / 100 };
+    },
+  };
+}
