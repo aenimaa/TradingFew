@@ -1,0 +1,7 @@
+# Local intake, credentials, and browser output
+/+/
+/office/
+/knowledge/
+.env
+.env.*
+/.playwright-mcp/
