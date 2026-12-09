@@ -1,0 +1,87 @@
+//@version=6
+indicator("TradingFew Averages", overlay = true)
+
+int length1 = input.int(20, "Length 1", minval = 1, maxval = 1000)
+int length2 = input.int(50, "Length 2", minval = 1, maxval = 1000)
+int length3 = input.int(100, "Length 3", minval = 1, maxval = 1000)
+int length4 = input.int(200, "Length 4", minval = 1, maxval = 1000)
+string mode = input.string("Chart", "Calculate on", options = ["Chart", "Daily", "Weekly"])
+int smoothingDays = input.int(0, "Smoothing days (0 = off)", minval = 0, maxval = 365)
+
+bool dailyChart = timeframe.period == "D" or timeframe.period == "1D"
+bool weeklyChart = timeframe.period == "W" or timeframe.period == "1W"
+bool weeklyAverage = mode == "Weekly" or (mode == "Chart" and weeklyChart)
+if not (dailyChart or weeklyChart)
+    runtime.error("TradingFew Averages supports 1D and 1W charts.")
+
+smoothOnDaily(float value) =>
+    float smoothed = ta.sma(value, math.max(1, smoothingDays))
+    smoothingDays == 0 ? value : smoothed
+
+dailyAverage(simple int length) =>
+    smoothOnDaily(ta.rma(ohlc4, length))
+
+weeklySnapshot(simple int length) =>
+    float value = ta.rma(ohlc4, length)
+    [value, value[1], time_close]
+
+weeklyOnDaily(simple int length) =>
+    [value, prior, reportedClose] = request.security(syminfo.tickerid, "1W", weeklySnapshot(length), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+    // A developing response may already carry this week's value. Use it only at or after its close.
+    float completed = na(reportedClose) ? na : (reportedClose <= time_close ? value : prior)
+    smoothOnDaily(completed)
+
+var array<int> dailyCloses = array.new<int>()
+if weeklyChart and weeklyAverage and smoothingDays > 0
+    dailyCloses := request.security_lower_tf(syminfo.tickerid, "1D", time_close)
+
+weeklySmoothing(float value, array<int> closes) =>
+    var array<float> window = array.new<float>()
+    if barstate.isconfirmed
+        for dailyClose in closes
+            if not na(dailyClose) and dailyClose <= time_close
+                float sample = dailyClose == time_close ? value : value[1]
+                if not na(sample)
+                    array.push(window, sample)
+                    if array.size(window) > smoothingDays
+                        array.shift(window)
+    array.size(window) == smoothingDays ? array.avg(window) : na
+
+lineValue(simple int length) =>
+    float result = na
+    if dailyChart
+        result := weeklyAverage ? weeklyOnDaily(length) : dailyAverage(length)
+    else if weeklyChart
+        if weeklyAverage
+            float value = ta.rma(ohlc4, length)
+            result := smoothingDays == 0 ? value : weeklySmoothing(value, dailyCloses)
+        else
+            // A completed weekly host bar samples the last daily result in that period.
+            result := request.security(syminfo.tickerid, "1D", dailyAverage(length), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+    barstate.isconfirmed ? result : na
+
+direction(float first, float second) =>
+    var float previous = na
+    int signal = 0
+    if barstate.isconfirmed and not na(first) and not na(second)
+        float delta = first - second
+        if not na(previous)
+            signal := delta > 0 and previous <= 0 ? 1 : delta < 0 and previous >= 0 ? -1 : 0
+        previous := delta
+    signal
+
+float line1 = lineValue(length1)
+float line2 = lineValue(length2)
+float line3 = lineValue(length3)
+float line4 = lineValue(length4)
+int pair12 = direction(line1, line2)
+int pair34 = direction(line3, line4)
+
+plot(line1, "Slot 1", color = #eac878)
+plot(line2, "Slot 2", color = #62d8bd)
+plot(line3, "Slot 3", color = #8ca9ff)
+plot(line4, "Slot 4", color = #e9a1d0)
+plotshape(pair12 == 1, "Slots 1/2 cross up", shape.arrowup, location.belowbar, color = #eac878, text = "1/2", size = size.tiny)
+plotshape(pair12 == -1, "Slots 1/2 cross down", shape.arrowdown, location.abovebar, color = #eac878, text = "1/2", size = size.tiny)
+plotshape(pair34 == 1, "Slots 3/4 cross up", shape.arrowup, location.belowbar, color = #8ca9ff, text = "3/4", size = size.tiny)
+plotshape(pair34 == -1, "Slots 3/4 cross down", shape.arrowdown, location.abovebar, color = #8ca9ff, text = "3/4", size = size.tiny)
