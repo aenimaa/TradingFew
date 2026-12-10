@@ -1,6 +1,7 @@
 export const MINUTE = 60;
 export const DAY = 86_400;
 export const WEEK = 7 * DAY;
+export const BINANCE_BTC = 'BINANCE:BTCUSDT';
 export const INTERVAL_SECONDS = {
   '1m': MINUTE,
   '5m': 300,
@@ -13,22 +14,26 @@ export const INTERVAL_SECONDS = {
 } as const;
 
 export const MARKETS = {
-  BTCUSDT: { name: 'Bitcoin / USDT', source: 'Binance reference', base: 24_000, seed: 7283 },
-  XAUUSD: { name: 'Gold / US Dollar', source: 'FOREX.com reference', base: 1_620, seed: 1193 },
+  BTCUSDT: { name: 'Bitcoin / USDT', source: 'Demo data', base: 24_000, seed: 7283 },
+  XAUUSD: { name: 'Gold / US Dollar', source: 'Demo data', base: 1_620, seed: 1193 },
+  [BINANCE_BTC]: { name: 'Bitcoin / USDT', source: 'Binance Spot' },
 } as const;
 
 export type Market = keyof typeof MARKETS;
+type DemoMarket = Exclude<Market, typeof BINANCE_BTC>;
 export type Interval = keyof typeof INTERVAL_SECONDS;
 export type SessionInterval = 'D' | 'W';
-type IntradayInterval = Exclude<Interval, SessionInterval>;
-export type Candle = { time: number; open: number; high: number; low: number; close: number };
-export type History = { daily: Candle[]; weekly: Candle[] };
+export type IntradayInterval = Exclude<Interval, SessionInterval>;
+export type Candle = { time: number; closedAt?: number; open: number; high: number; low: number; close: number };
+export type History = { daily: Candle[]; weekly: Candle[]; intraday?: Partial<Record<IntradayInterval, Candle[]>> };
 type Headline = { title: string; publisher: string; date: string };
+
+export const candleCloseTime = (bar: Candle): number => bar.closedAt ?? bar.time;
 
 export const isInterval = (value: unknown): value is Interval =>
   typeof value === 'string' && Object.hasOwn(INTERVAL_SECONDS, value);
 
-export const HEADLINES: Record<Market, readonly Headline[]> = {
+export const HEADLINES: Record<DemoMarket, readonly Headline[]> = {
   BTCUSDT: [
     { title: 'Bitcoin ends the demo week near the top of its range', publisher: 'TradingFew demo desk', date: '2026-11-29' },
     { title: 'Synthetic Bitcoin candles show a narrower trading range', publisher: 'TradingFew demo desk', date: '2026-11-27' },
@@ -38,7 +43,7 @@ export const HEADLINES: Record<Market, readonly Headline[]> = {
 
 // Each timestamp denotes a completed UTC session. Both demo markets use a synthetic seven-day week.
 const FIRST_CLOSE = Date.UTC(2020, 0, 7) / 1000;
-function makeHistory(market: Market): History {
+function makeHistory(market: DemoMarket): History {
   const { base, seed } = MARKETS[market];
   const crypto = market === 'BTCUSDT';
   const weeks = crypto ? 360 : 359;
@@ -117,6 +122,7 @@ function makeIntraday(daily: Candle[], seconds: number): Candle[] {
 export function barsFor(history: History, interval: Interval): Candle[] {
   if (interval === 'D') return history.daily;
   if (interval === 'W') return history.weekly;
+  if (history.intraday) return history.intraday[interval] ?? [];
 
   let intervals = intradayCache.get(history);
   if (!intervals) {

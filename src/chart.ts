@@ -4,7 +4,7 @@ import {
   type SeriesMarker, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
 import { AVERAGE_COLORS, calculateAverages, crossoverSignals, type AverageSettings } from './averages.ts';
-import { barsFor, DAY, HISTORY, INTERVAL_SECONDS, MINUTE, type Interval, type Market } from './market.ts';
+import { barsFor, DAY, INTERVAL_SECONDS, MINUTE, type History, type Interval } from './market.ts';
 import type { Anchor, Drawing } from './workspace.ts';
 
 type Point = { x: number; y: number };
@@ -185,24 +185,47 @@ export function createStudy(host: HTMLElement) {
     autoscaleInfoProvider: () => null,
   }));
   const markers = createSeriesMarkers(candles, [], { autoScale: false });
-  let first = 0;
+  let times: number[] = [];
   let period = DAY;
-  let barCount = 0;
   const scale = chart.timeScale();
+
+  function logicalAt(time: number) {
+    let start = 0;
+    let end = times.length;
+    while (start < end) {
+      const middle = Math.floor((start + end) / 2);
+      if (times[middle] < time) start = middle + 1;
+      else end = middle;
+    }
+    const previous = times[start - 1] ?? times[0] - period;
+    const next = times[start] ?? previous + period;
+    return start - 1 + (time - previous) / (next - previous);
+  }
+
+  function timeAt(logical: number) {
+    const lower = Math.floor(logical);
+    const edge = Math.max(0, Math.min(times.length - 1, lower));
+    const start = times[edge] + (lower - edge) * period;
+    const end = times[lower + 1] ?? start + period;
+    return start + (logical - lower) * (end - start);
+  }
+
   const overlay = new DrawingLayer(anchor => {
-    const x = scale.logicalToCoordinate(((anchor.time - first) / period) as Logical);
+    if (!times.length) return null;
+    const x = scale.logicalToCoordinate(logicalAt(anchor.time) as Logical);
     const y = candles.priceToCoordinate(anchor.price);
     return x === null || y === null ? null : point(x, y);
   }, () => scale.width());
   candles.attachPrimitive(overlay);
 
   function resetView() {
+    if (!times.length) return;
     chart.priceScale('right').applyOptions({ autoScale: true });
-    scale.setVisibleLogicalRange({ from: Math.max(0, barCount - 105), to: barCount + 5 });
+    scale.setVisibleLogicalRange({ from: Math.max(0, times.length - 105), to: times.length + 5 });
   }
 
-  function setAverages(market: Market, interval: Interval, settings: AverageSettings) {
-    const displayed = calculateAverages(HISTORY[market], interval, settings);
+  function setAverages(history: History | null, interval: Interval, settings: AverageSettings) {
+    const displayed = history ? calculateAverages(history, interval, settings) : AVERAGE_COLORS.map(() => []);
     displayed.forEach((samples, index) => {
       averages[index].setData(samples.map(({ time, value }) => ({ time: time as UTCTimestamp, value })));
     });
@@ -220,16 +243,15 @@ export function createStudy(host: HTMLElement) {
   return {
     resetView,
     setAverages,
-    setMarket(market: Market, interval: Interval, settings: AverageSettings) {
-      const bars = barsFor(HISTORY[market], interval);
-      first = bars[0].time;
+    setMarket(history: History | null, interval: Interval, settings: AverageSettings) {
+      const bars = history ? barsFor(history, interval) : [];
+      times = bars.map(bar => bar.time);
       period = INTERVAL_SECONDS[interval];
-      barCount = bars.length;
       scale.applyOptions({ timeVisible: period < DAY, secondsVisible: false });
       markers.setMarkers([]);
       for (const average of averages) average.setData([]);
       candles.setData(bars.map(bar => ({ ...bar, time: bar.time as UTCTimestamp })));
-      setAverages(market, interval, settings);
+      setAverages(history, interval, settings);
       resetView();
     },
     draw(drawings: Drawing[], selected: string | null, preview: Drawing | null = null) {
@@ -243,13 +265,13 @@ export function createStudy(host: HTMLElement) {
     anchorAt(p: Point): Anchor | null {
       const index = scale.coordinateToLogical(p.x);
       const price = candles.coordinateToPrice(p.y);
-      if (index === null || price === null || price <= 0) return null;
+      if (!times.length || index === null || price === null || price <= 0) return null;
       // Recover the offset for anchors placed between candles.
       const center = scale.logicalToCoordinate(index);
       const next = scale.logicalToCoordinate((index + 1) as Logical);
       const fraction = center === null || next === null || next === center ? 0 : (p.x - center) / (next - center);
       const precision = period < DAY ? MINUTE : DAY;
-      return { time: Math.round((first + (index + fraction) * period) / precision) * precision, price: Math.round(price * 100) / 100 };
+      return { time: Math.round(timeAt(index + fraction) / precision) * precision, price: Math.round(price * 100) / 100 };
     },
   };
 }

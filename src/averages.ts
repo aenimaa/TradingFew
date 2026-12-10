@@ -1,4 +1,4 @@
-import { barsFor, type Candle, type History, type Interval, type SessionInterval } from './market.ts';
+import { barsFor, candleCloseTime, type Candle, type History, type Interval, type SessionInterval } from './market.ts';
 
 export type AverageMode = 'chart' | SessionInterval;
 export type AverageSettings = {
@@ -24,17 +24,18 @@ function smma(bars: Candle[], length: number): Sample[] {
     } else {
       average += (price - average) / length;
     }
-    samples.push({ time: bar.time, value: average });
+    samples.push({ time: candleCloseTime(bar), value: average });
   }
   return samples;
 }
 
-function sampleAtCloses(samples: Sample[], bars: Candle[]): Sample[] {
+function sampleAtCloses(samples: Sample[], bars: Candle[], timestamp: (bar: Candle) => number): Sample[] {
   const aligned: Sample[] = [];
   let next = 0;
-  for (const { time } of bars) {
-    while (next < samples.length && samples[next].time <= time) next++;
-    if (next > 0) aligned.push({ time, value: samples[next - 1].value });
+  for (const bar of bars) {
+    const closedAt = candleCloseTime(bar);
+    while (next < samples.length && samples[next].time <= closedAt) next++;
+    if (next > 0) aligned.push({ time: timestamp(bar), value: samples[next - 1].value });
   }
   return aligned;
 }
@@ -56,9 +57,9 @@ export function calculateAverages(history: History, interval: Interval, settings
   return settings.lengths.map(length => {
     const base = smma(calculationBars, length);
     const samples = settings.smoothingDays > 0
-      ? meanOfDays(sampleAtCloses(base, history.daily), settings.smoothingDays)
+      ? meanOfDays(sampleAtCloses(base, history.daily, candleCloseTime), settings.smoothingDays)
       : base;
-    return sampleAtCloses(samples, chartBars);
+    return sampleAtCloses(samples, chartBars, bar => bar.time);
   });
 }
 

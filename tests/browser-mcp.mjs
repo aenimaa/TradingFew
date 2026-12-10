@@ -120,7 +120,7 @@ async function createAndExport(page, { url, count, backup, screenshot }, activeB
   await page.mouse.click(box.x + 0.35 * box.width, box.y + 0.40 * box.height);
   await page.getByLabel('Label', { exact: true }).fill('Gold level');
   await page.getByRole('button', { name: 'Save drawing' }).click();
-  await page.getByRole('button', { name: /BTCUSDT/ }).click();
+  await page.locator('[data-market="BTCUSDT"]').click();
   check(await countText() === '5', 'Bitcoin needs its own drawing set after market switching.');
 
   const input = page.getByLabel('Workspace backup file', { exact: true });
@@ -157,7 +157,7 @@ async function createAndExport(page, { url, count, backup, screenshot }, activeB
   await page.getByRole('button', { name: '1D', exact: true }).click();
   await page.getByRole('button', { name: /XAUUSD/ }).click();
   check(await countText() === '1', 'Gold drawings must stay separate after adding more Bitcoin drawings.');
-  await page.getByRole('button', { name: /BTCUSDT/ }).click();
+  await page.locator('[data-market="BTCUSDT"]').click();
   const before = await stored();
   await page.reload();
   check(await countText() === String(count), 'Drawing count changed after reload.');
@@ -204,7 +204,7 @@ async function restoreFresh(page, { url, count, backup, backupData }, activeBack
   check(await countText() === '1', 'Restored gold drawings are not isolated.');
   check(JSON.stringify((await stored()).workspace.drawings.XAUUSD) === JSON.stringify(backupData.workspace.drawings.XAUUSD),
     'Editing Bitcoin altered gold drawing data.');
-  await page.getByRole('button', { name: /BTCUSDT/ }).click();
+  await page.locator('[data-market="BTCUSDT"]').click();
   await page.reload();
   await page.getByLabel('Drawing object').selectOption({ label: `Editable ${count}` });
   check(await page.getByLabel('Anchor 1 price', { exact: true }).inputValue() === '58999', 'Restored anchor edit did not persist.');
@@ -304,7 +304,7 @@ async function pilot(page, { url, screenshot }, activeBackup) {
   });
   check(await page.locator('#market-symbol').textContent() === 'XAUUSD' && await price.textContent() === goldQuote,
     'Reload lost the gold watchlist selection.');
-  await page.getByRole('button', { name: /BTCUSDT/ }).click();
+  await page.locator('[data-market="BTCUSDT"]').click();
   check(await price.textContent() === btcQuote && await update.getAttribute('datetime') === btcTime, 'Bitcoin quote did not return.');
   check(await news.textContent() === btcHeadlines && await count.textContent() === '2', 'Bitcoin headlines or drawings did not return.');
   const original = JSON.stringify(await activeBackup(page));
@@ -359,6 +359,87 @@ async function pilot(page, { url, screenshot }, activeBackup) {
   return { pilot: 'Quote and headline switching, named layouts, legacy restore, and intraday controls passed.', btc, gold };
 }
 
+async function binanceFeed(page, { url }, activeBackup) {
+  page.setDefaultTimeout(8000);
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  const day = 86_400_000;
+  const monday = Date.UTC(2026, 11, 7);
+  const now = monday + 3 * day + 45_000;
+  let blocked = false;
+  const requests = [];
+  const unexpected = [];
+  const runtimeErrors = [];
+  page.on('pageerror', error => runtimeErrors.push(error.message));
+  await page.route('https://data-api.binance.vision/api/v3/**', async route => {
+    const request = new URL(route.request().url());
+    const endpoint = request.pathname.split('/').at(-1);
+    requests.push(request);
+    const headers = { 'Access-Control-Allow-Origin': '*' };
+    if (blocked) return route.fulfill({ status: 451, json: {}, headers });
+    if (endpoint === 'time') return route.fulfill({ json: { serverTime: now }, headers });
+    check(request.searchParams.get('symbol') === 'BTCUSDT', 'The public client requested a different pair.');
+    if (endpoint === 'trades') return route.fulfill({ json: [{ price: '150.25', time: now - 1000 }], headers });
+    const interval = request.searchParams.get('interval');
+    if (endpoint !== 'klines' || !['1d', '1w', '1h'].includes(interval)) {
+      unexpected.push(request.pathname + request.search);
+      return route.fulfill({ status: 400, json: {}, headers });
+    }
+    const duration = interval === '1w' ? 7 * day : interval === '1d' ? day : day / 24;
+    const newest = interval === '1w' ? monday : monday + 3 * day;
+    const rows = Array.from({ length: 240 }, (_, index) => {
+      const start = newest - (239 - index) * duration;
+      const price = (100 + index / 10).toFixed(2);
+      return [start, price, '145.00', '95.00', price, '0', start + duration - 1, '0', 0, '0', '0', '0'];
+    });
+    return route.fulfill({ json: rows, headers });
+  });
+
+  await page.goto(url);
+  const btn = market => page.locator(`[data-market="${market}"]`);
+  const timeframe = name => page.getByRole('button', { name, exact: true });
+  const chart = page.locator('#chart');
+  await chart.locator('canvas').first().waitFor();
+  check(requests.length === 0, 'The demo requested Binance prices.');
+  const placeLevel = async () => {
+    await page.getByRole('button', { name: 'Level', exact: true }).click();
+    const box = await chart.boundingBox();
+    await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.4);
+  };
+  await placeLevel();
+  await btn('BINANCE:BTCUSDT').click();
+  const quoteStatus = page.locator('#quote-status');
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  check(await page.locator('#last-price').textContent() === '150.25', 'The real chart missed the returned trade price.');
+  check(await page.locator('#quote-time').getAttribute('datetime') === new Date(now - 1000).toISOString(), 'The real quote timestamp changed.');
+  check(await page.locator('#drawing-count').textContent() === '0', 'The Binance view included the demo drawing.');
+  check(await page.locator('#news').getByRole('listitem').count() === 0, 'The Binance view showed synthetic headlines.');
+  await placeLevel();
+
+  const oldRequestCount = requests.length;
+  await timeframe('3h').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  check(requests.slice(oldRequestCount).some(request => request.searchParams.get('interval') === '1h'), 'The 3h chart did not request 1h candles.');
+  const saved = await activeBackup(page);
+  check(saved.workspace.drawings.BTCUSDT.length === 1 && saved.workspace.drawings['BINANCE:BTCUSDT'].length === 1,
+    'Demo and live drawing sets were not isolated.');
+  check(saved.workspace.intervals['BINANCE:BTCUSDT'] === '3h', 'The Binance timeframe did not persist.');
+  check(!JSON.stringify(saved).includes('150.25'), 'Provider prices were written into the layout.');
+
+  blocked = true;
+  await page.getByRole('button', { name: 'Refresh Binance' }).click();
+  await page.getByRole('status').filter({ hasText: 'HTTP 451' }).waitFor();
+  check((await quoteStatus.textContent()).includes('Refresh failed'), 'The last successful price was not marked as stale.');
+  await page.reload();
+  await quoteStatus.filter({ hasText: 'Binance unavailable' }).waitFor();
+  check(await page.locator('#last-price').textContent() === '—', 'A failed live read showed fake or cached prices.');
+  await btn('BTCUSDT').click();
+  check(await quoteStatus.textContent() === 'Synthetic close', 'The demo did not reopen after the Binance failure.');
+  check(await page.locator('#drawing-count').textContent() === '1', 'The demo drawing was lost.');
+  check(unexpected.length === 0, unexpected.join('\n'));
+  check(runtimeErrors.length === 0, runtimeErrors.join('\n'));
+  return 'Binance chart, timestamped trade, UTC 3h sourcing, drawing isolation, and access denial passed using mocked data.';
+}
+
 try {
   await request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'tradingfew', version: '0.1.0' } });
   server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
@@ -378,6 +459,8 @@ try {
     await call('browser_close');
   }
   console.log(await runScenario(pilot, { url, screenshot: join(output, 'pilot.png') }));
+  await call('browser_close');
+  console.log(await runScenario(binanceFeed, { url }));
   await call('browser_close');
 } finally {
   server.stdin.end();

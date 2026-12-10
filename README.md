@@ -11,9 +11,11 @@ npm ci
 npm run dev
 ```
 
-Open the localhost address printed by Vite. Choose BTCUSDT or XAUUSD in the watchlist to change the chart, last price, quote time, and headlines together. The chart labels the quote as a synthetic close and displays its UTC timestamp. Bitcoin has mock headlines with publisher and publication date. Gold demonstrates the headlines empty state.
+Open the localhost address printed by Vite and choose **BINANCE:BTCUSDT** in the watchlist for real Binance Spot prices. The app requests public data directly from Binance and shows the latest returned trade and its UTC timestamp. The chart and indicators use completed candles. **Refresh Binance** requests a fresh snapshot. The 3h view combines complete hourly candles on UTC boundaries. Intraday history is bounded. An indicator starts plotting once its calculation and smoothing windows have enough history. [Binance public market API](https://github.com/binance/binance-spot-api-docs/blob/master/faqs/market_data_only.md) · [Binance market-data terms](https://www.binance.com/en/about-legal/terms-market-data)
 
-Chart shortcuts are 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Intraday views use a bounded slice of synthetic candles generated from the same daily series. Each symbol keeps its chart timeframe. Intraday drawing anchors retain minute precision in UTC when switching timeframe, reopening a layout, or restoring a backup.
+The **BTCUSDT** and **XAUUSD** demo rows use synthetic prices. Binance Spot drawings and timeframes are saved separately from demo Bitcoin. The app keeps requested Binance prices in memory for the local pilot. Layout backups contain drawing and indicator settings. The live chart’s news panel is empty while a news provider is under evaluation.
+
+Chart shortcuts are 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Demo intraday candles are generated from the same synthetic daily series. Each symbol keeps its chart timeframe. Intraday drawing anchors retain minute precision in UTC when switching timeframe, reopening a layout, or restoring a backup.
 
 Select a drawing tool and click its anchor points on the chart. Use the Drawings panel to edit labels, styles, or anchor values, or drag an active drawing's anchor on the chart.
 
@@ -21,7 +23,7 @@ Use **New layout** to start a blank layout and the layout picker to switch betwe
 
 The indicator plots four configurable SMMAs using OHLC4. Daily and Weekly use fixed candle intervals, and Chart follows the active chart interval. Smoothing averages the last X completed daily samples of each calculated line, using the latest completed weekly value when the calculation is weekly. Zero disables the extra pass. The first and second lengths cross as a pair, and so do the third and fourth. Markers use completed values on the displayed interval.
 
-Run `npm run check` for type and feasibility checks and `npm run build` for the production bundle. The pilot uses synthetic fixtures for candles, quotes, and headlines. TradingView drawing migration and production feeds are still under evaluation.
+Run `npm run check` for type and feasibility checks and `npm run build` for the production bundle. The browser suite uses synthetic data, including mocked Binance responses. An exact FOREX.com gold feed and any public market-data release are still under evaluation.
 
 On the maintainer's Windows setup, keep the dev server running on port 5173 and run `npm run check:browser` in a second terminal. The test starts the shared Playwright MCP CLI in TradingFew's directory with isolated headless Chrome profiles. It writes synthetic backups and screenshots to `.playwright-mcp/` and prints browser automation timings for two drawing-entry exercises. Set `TRADINGFEW_PLAYWRIGHT_CLI` to the location of the pinned CLI if it is installed outside the shared tools directory.
 

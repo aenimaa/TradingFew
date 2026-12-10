@@ -27,13 +27,14 @@
       <section class="study" aria-label="Chart workspace">
         <div class="chart-heading">
           <div>
-            <div class="market-symbol"><span id="market-symbol"></span><span class="synthetic-tag">Synthetic data</span></div>
+            <div class="market-symbol"><span id="market-symbol"></span><span id="market-source" class="synthetic-tag">Synthetic data</span></div>
             <h1 id="market-name"></h1>
           </div>
           <div class="chart-quote">
             <strong id="last-price"></strong>
             <span id="market-change"></span>
             <div class="quote-as-of"><span id="quote-status">Synthetic close</span><time id="quote-time" aria-label="Quote update time"></time></div>
+            <button type="button" id="refresh-binance" hidden>Refresh Binance</button>
           </div>
         </div>
         <div class="chart-controls">
@@ -69,7 +70,7 @@
           <div id="watchlist" class="watchlist"></div>
         </section>
         <section class="panel" aria-labelledby="news-heading">
-          <div class="panel-heading"><h2 id="news-heading">Headlines</h2><span class="news-source">Synthetic</span></div>
+          <div class="panel-heading"><h2 id="news-heading">Headlines</h2><span id="news-source" class="news-source">Synthetic</span></div>
           <div id="news" class="news" aria-live="polite"></div>
         </section>
         <section class="panel averages">

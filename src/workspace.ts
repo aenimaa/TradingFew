@@ -1,5 +1,5 @@
 import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageSettings } from './averages.ts';
-import { MINUTE, isInterval, type Interval, type Market } from './market.ts';
+import { BINANCE_BTC, MINUTE, isInterval, type Interval, type Market } from './market.ts';
 
 export const DRAWING_TYPES = {
   zone: { label: 'Price zone', points: 2 },
@@ -35,9 +35,9 @@ const byteSize = (data: string) => new TextEncoder().encode(data).length;
 export const defaultWorkspace = (): Workspace => ({
   name: 'Market study',
   market: 'BTCUSDT',
-  intervals: { BTCUSDT: 'D', XAUUSD: 'W' },
+  intervals: { BTCUSDT: 'D', XAUUSD: 'W', [BINANCE_BTC]: 'D' },
   averages: { lengths: [20, 50, 100, 200], mode: 'chart', smoothingDays: 0 },
-  drawings: { BTCUSDT: [], XAUUSD: [] },
+  drawings: { BTCUSDT: [], XAUUSD: [], [BINANCE_BTC]: [] },
 });
 
 export function validAnchors(type: DrawingType, anchors: Anchor[]) {
@@ -109,9 +109,10 @@ function readDrawings(value: unknown): Drawing[] {
 function readWorkspacePayload(payload: unknown): Workspace {
   const { name, market, intervals, averages, drawings } = record(payload, 'The backup has no workspace.');
   requireValid(typeof name === 'string' && name.trim().length > 0 && name.length <= 48, 'The layout name is invalid.');
-  requireValid(market === 'BTCUSDT' || market === 'XAUUSD', 'The selected symbol is unsupported.');
+  requireValid(market === 'BTCUSDT' || market === 'XAUUSD' || market === BINANCE_BTC, 'The selected symbol is unsupported.');
   const periods = record(intervals, 'The chart timeframes are missing.');
-  requireValid(isInterval(periods.BTCUSDT) && isInterval(periods.XAUUSD), 'A chart timeframe is invalid.');
+  const binancePeriod = periods[BINANCE_BTC] === undefined ? 'D' : periods[BINANCE_BTC];
+  requireValid(isInterval(periods.BTCUSDT) && isInterval(periods.XAUUSD) && isInterval(binancePeriod), 'A chart timeframe is invalid.');
   const { lengths, mode, smoothingDays } = record(averages, 'The indicator settings are missing.');
   requireValid(Array.isArray(lengths) && lengths.length === 4 && lengths.every(value => integerBetween(value, 1, MAX_LENGTH)),
     'The moving-average lengths are invalid.');
@@ -121,9 +122,13 @@ function readWorkspacePayload(payload: unknown): Workspace {
   return {
     name,
     market,
-    intervals: { BTCUSDT: periods.BTCUSDT, XAUUSD: periods.XAUUSD },
+    intervals: { BTCUSDT: periods.BTCUSDT, XAUUSD: periods.XAUUSD, [BINANCE_BTC]: binancePeriod },
     averages: { lengths: [lengths[0], lengths[1], lengths[2], lengths[3]], mode, smoothingDays },
-    drawings: { BTCUSDT: readDrawings(sets.BTCUSDT), XAUUSD: readDrawings(sets.XAUUSD) },
+    drawings: {
+      BTCUSDT: readDrawings(sets.BTCUSDT),
+      XAUUSD: readDrawings(sets.XAUUSD),
+      [BINANCE_BTC]: sets[BINANCE_BTC] === undefined ? [] : readDrawings(sets[BINANCE_BTC]),
+    },
   };
 }
 
