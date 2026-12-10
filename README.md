@@ -13,6 +13,8 @@ npm run dev
 
 Open the localhost address printed by Vite. Choose BTCUSDT or XAUUSD in the watchlist to change the chart, last price, quote time, and headlines together. The chart labels the quote as a synthetic close and displays its UTC timestamp. Bitcoin has mock headlines with publisher and publication date. Gold demonstrates the headlines empty state.
 
+Chart shortcuts are 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Intraday views use a bounded slice of synthetic candles generated from the same daily series. Each symbol keeps its chart timeframe. Intraday drawing anchors retain minute precision in UTC when switching timeframe, reopening a layout, or restoring a backup.
+
 Select a drawing tool and click its anchor points on the chart. Use the Drawings panel to edit labels, styles, or anchor values, or drag an active drawing's anchor on the chart.
 
 Use **New layout** to start a blank layout and the layout picker to switch between saved layouts. The browser saves each layout's name, selected symbol, chart timeframes, drawings, and indicator settings. Existing browser saves open as an initial layout. **Export backup** downloads the active layout as a version 1 JSON file. **Restore** validates the entire file before replacing the active layout. Each layout can be backed up individually.

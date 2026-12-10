@@ -116,7 +116,8 @@ form input, form select { font-size: .8rem; }
 .style-grid { display: grid; grid-template-columns: .7fr .65fr 1.4fr; gap: .36rem; }
 .style-grid input[type="color"] { height: 33px; padding: 3px 6px; }
 .anchors { display: grid; gap: .3rem; }
-.anchor-row { display: grid; grid-template-columns: 1.25fr 1fr; gap: .36rem; }
+.anchor-row { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: .36rem; }
+.anchor-row:has(input[type="datetime-local"]) { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); }
 #delete-drawing { color: var(--down); }
 .statusbar { max-width: 1540px; margin: auto; padding: .55rem 20px 1rem; }
 #status { margin: 0; color: var(--muted); font-size: .76rem; }

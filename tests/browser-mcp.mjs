@@ -332,8 +332,31 @@ async function pilot(page, { url, screenshot }, activeBackup) {
   check(await layoutName.inputValue() === 'Restored legacy' && await count.textContent() === '1', 'V1 file restore failed.');
   await chooser.selectOption({ label: 'Legacy pilot' });
   check(JSON.stringify(await activeBackup(page)) === original, 'V1 restore altered the inactive layout.');
+
+  await page.getByRole('button', { name: 'New layout' }).click();
+  check(await count.textContent() === '0', 'The timeframe exercise requires a clean layout.');
+  const timeframe = name => page.getByRole('button', { name, exact: true });
+  for (const name of ['1m', '30m', '1h', '3h', '4h', '1D', '1W', '5m']) {
+    await timeframe(name).click();
+    check(await timeframe(name).getAttribute('aria-pressed') === 'true', `${name} did not open.`);
+  }
+  await page.getByRole('button', { name: 'Level', exact: true }).click();
+  const chartBox = await page.locator('#chart').boundingBox();
+  await page.mouse.click(chartBox.x + 0.45 * chartBox.width, chartBox.y + 0.42 * chartBox.height);
+  await page.getByLabel('Label', { exact: true }).fill('Intraday anchor');
+  const timeField = page.getByLabel('Anchor 1 time (UTC)', { exact: true });
+  await timeField.fill('2026-11-26T14:35');
+  await page.getByRole('button', { name: 'Save drawing' }).click();
+  await timeframe('1W').click();
+  await object.selectOption({ label: 'Intraday anchor' });
+  check(await timeField.inputValue() === '2026-11-26T14:35', 'The weekly view discarded the intraday anchor time.');
+  await timeframe('5m').click();
+  await page.reload();
+  check(await timeframe('5m').getAttribute('aria-pressed') === 'true', 'The intraday timeframe was lost on reload.');
+  await object.selectOption({ label: 'Intraday anchor' });
+  check(await timeField.inputValue() === '2026-11-26T14:35', 'The intraday anchor was lost on reload.');
   check(runtimeErrors.length === 0, runtimeErrors.join('\n'));
-  return { pilot: 'Quote and headline switching, named layouts, legacy browser state, and version 1 restore passed.', btc, gold };
+  return { pilot: 'Quote and headline switching, named layouts, legacy restore, and intraday controls passed.', btc, gold };
 }
 
 try {

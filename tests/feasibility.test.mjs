@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateAverages, crossoverSignals } from '../src/averages.ts';
-import { DAY, HISTORY } from '../src/market.ts';
+import { DAY, HISTORY, INTERVAL_SECONDS, barsFor } from '../src/market.ts';
 import {
   activeWorkspace, addLayout, decodeWorkspace, defaultCatalog, defaultWorkspace, DRAWING_TYPES,
   encodeWorkspace, readLayoutCatalog, saveLayoutCatalog, STORAGE_KEY, updateActiveLayout,
@@ -113,6 +113,38 @@ test('synthetic weeks aggregate seven completed daily sessions and fixtures diff
   assert.notEqual(HISTORY.BTCUSDT.daily.at(-1).close, HISTORY.XAUUSD.daily.at(-1).close);
 });
 
+test('intraday candles use the selected interval and reconstitute the synthetic daily candle', () => {
+  const history = HISTORY.BTCUSDT;
+  const day = history.daily.at(-1);
+  for (const [interval, seconds] of Object.entries(INTERVAL_SECONDS)) {
+    if (seconds >= DAY) continue;
+    const candles = barsFor(history, interval);
+    const session = candles.slice(-DAY / seconds);
+    assert.equal(session[0].time, day.time - DAY + seconds);
+    assert.equal(session.at(-1).time, day.time);
+    assert.equal(session[0].open, day.open);
+    assert.equal(session.at(-1).close, day.close);
+    assert.equal(Math.max(...session.map(bar => bar.high)), day.high);
+    assert.equal(Math.min(...session.map(bar => bar.low)), day.low);
+    for (let index = 1; index < session.length; index++) {
+      assert.equal(session[index].time - session[index - 1].time, seconds);
+      assert.equal(session[index].open, session[index - 1].close);
+    }
+  }
+});
+
+test('an intraday timeframe and minute-precision drawing anchor survive backup and reopen', () => {
+  const workspace = defaultWorkspace();
+  workspace.intervals.BTCUSDT = '5m';
+  const [, level] = fixtureDrawings('BTC', 2);
+  level.anchors[0].time += 14 * 3600 + 35 * 60;
+  workspace.drawings.BTCUSDT.push(level);
+  const saved = decodeWorkspace(encodeWorkspace(workspace));
+  const storage = memoryStorage();
+  saveLayoutCatalog(storage, defaultCatalog(saved));
+  assert.deepEqual(readActive(storage), workspace);
+});
+
 // Independent reference uses a closed-form weighted sum for each requested completed value.
 function referenceSmma(bars, length, time) {
   const values = bars.filter(bar => bar.time <= time).map(bar => (bar.open + bar.high + bar.low + bar.close) / 4);
@@ -123,6 +155,20 @@ function referenceSmma(bars, length, time) {
   return values.slice(length).reduce((sum, value, index) => sum + value / length * retain ** (remaining - 1 - index),
     seed * retain ** remaining);
 }
+
+test('the chart MA uses intraday candles and fixed daily mode waits for completion', () => {
+  const history = HISTORY.BTCUSDT;
+  const lengths = [20, 50, 100, 200];
+  const bars = barsFor(history, '5m');
+  const beforeClose = bars.at(-2).time;
+  const [chart] = calculateAverages(history, '5m', { lengths, mode: 'chart', smoothingDays: 0 });
+  const [daily] = calculateAverages(history, '5m', { lengths, mode: 'D', smoothingDays: 5 });
+  assert.ok(Math.abs(chart.at(-2).value - referenceSmma(bars, lengths[0], beforeClose)) < 1e-8);
+  const dailyCloses = history.daily.filter(day => day.time <= beforeClose).slice(-5);
+  const expected = dailyCloses.reduce((sum, day) => sum + referenceSmma(history.daily, lengths[0], day.time), 0) / 5;
+  assert.ok(Math.abs(daily.at(-2).value - expected) < 1e-8);
+  assert.notEqual(daily.at(-2).value, daily.at(-1).value);
+});
 
 test('all four displayed averages agree with independent daily and weekly completed-bar calculations', () => {
   const lengths = [20, 50, 100, 200];

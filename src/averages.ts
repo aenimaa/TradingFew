@@ -1,6 +1,6 @@
-import { barsFor, type Candle, type History, type Interval } from './market.ts';
+import { barsFor, type Candle, type History, type Interval, type SessionInterval } from './market.ts';
 
-export type AverageMode = 'chart' | Interval;
+export type AverageMode = 'chart' | SessionInterval;
 export type AverageSettings = {
   lengths: [number, number, number, number];
   mode: AverageMode;

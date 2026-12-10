@@ -1,7 +1,7 @@
 import './style.css';
 import { createStudy } from './chart.ts';
 import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
-import { closeDate, HEADLINES, HISTORY, MARKETS, type Interval, type Market } from './market.ts';
+import { DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, isInterval, type Market } from './market.ts';
 import {
   activeWorkspace, addLayout, decodeWorkspace, defaultCatalog, DRAWING_TYPES, encodeWorkspace, MAX_BACKUP_SIZE,
   readLayoutCatalog, saveLayoutCatalog, updateActiveLayout, validAnchors,
@@ -205,10 +205,12 @@ function makeAnchorInput(index: number, anchor: Anchor) {
   const row = document.createElement('div');
   row.className = 'anchor-row';
   const date = document.createElement('input');
-  date.type = 'date';
+  const { market, intervals } = workspace();
+  const intraday = anchor.time % DAY !== 0 || INTERVAL_SECONDS[intervals[market]] < DAY;
+  date.type = intraday ? 'datetime-local' : 'date';
   date.name = `date${index}`;
   date.required = true;
-  date.value = closeDate(anchor.time);
+  date.value = new Date(anchor.time * 1000).toISOString().slice(0, intraday ? 16 : 10);
   const price = document.createElement('input');
   price.type = 'number';
   price.name = `price${index}`;
@@ -218,7 +220,7 @@ function makeAnchorInput(index: number, anchor: Anchor) {
   price.required = true;
   price.value = String(anchor.price);
   const dateLabel = document.createElement('label');
-  dateLabel.append(`Anchor ${index + 1} date`, date);
+  dateLabel.append(`Anchor ${index + 1} ${intraday ? 'time (UTC)' : 'date'}`, date);
   const priceLabel = document.createElement('label');
   priceLabel.append(`Anchor ${index + 1} price`, price);
   row.append(dateLabel, priceLabel);
@@ -276,7 +278,8 @@ byId('new-layout').addEventListener('click', () => {
 
 for (const button of intervalButtons) {
   button.addEventListener('click', () => {
-    const interval = button.dataset.interval as Interval;
+    const interval = button.dataset.interval;
+    if (!isInterval(interval)) return;
     const active = workspace();
     const { market, intervals } = active;
     if (interval === intervals[market]) return;
@@ -325,12 +328,15 @@ drawingForm.addEventListener('submit', event => {
   const drawing = selectedDrawing();
   if (!drawing) return;
   const data = new FormData(drawingForm);
-  const anchors = drawing.anchors.map((_, index) => ({
-    time: Date.parse(`${data.get(`date${index}`)}T00:00:00Z`) / 1000,
-    price: Number(data.get(`price${index}`)),
-  }));
+  const anchors = drawing.anchors.map((_, index) => {
+    const timestamp = String(data.get(`date${index}`) ?? '');
+    return {
+      time: Date.parse(timestamp.includes('T') ? `${timestamp}Z` : `${timestamp}T00:00:00Z`) / 1000,
+      price: Number(data.get(`price${index}`)),
+    };
+  });
   if (!validAnchors(drawing.type, anchors)) {
-    message('Check the anchor dates and prices. The channel baseline needs two different dates.', true);
+    message('Check the anchor times and prices. The channel baseline needs two different times.', true);
     return;
   }
   saveDrawing({

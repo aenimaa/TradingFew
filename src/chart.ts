@@ -4,7 +4,7 @@ import {
   type SeriesMarker, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
 import { AVERAGE_COLORS, calculateAverages, crossoverSignals, type AverageSettings } from './averages.ts';
-import { barsFor, DAY, HISTORY, WEEK, type Interval, type Market } from './market.ts';
+import { barsFor, DAY, HISTORY, INTERVAL_SECONDS, MINUTE, type Interval, type Market } from './market.ts';
 import type { Anchor, Drawing } from './workspace.ts';
 
 type Point = { x: number; y: number };
@@ -223,8 +223,9 @@ export function createStudy(host: HTMLElement) {
     setMarket(market: Market, interval: Interval, settings: AverageSettings) {
       const bars = barsFor(HISTORY[market], interval);
       first = bars[0].time;
-      period = interval === 'D' ? DAY : WEEK;
+      period = INTERVAL_SECONDS[interval];
       barCount = bars.length;
+      scale.applyOptions({ timeVisible: period < DAY, secondsVisible: false });
       markers.setMarkers([]);
       for (const average of averages) average.setData([]);
       candles.setData(bars.map(bar => ({ ...bar, time: bar.time as UTCTimestamp })));
@@ -243,11 +244,12 @@ export function createStudy(host: HTMLElement) {
       const index = scale.coordinateToLogical(p.x);
       const price = candles.coordinateToPrice(p.y);
       if (index === null || price === null || price <= 0) return null;
-      // coordinateToLogical rounds to a candle. Recover the offset for anchors placed between weekly candles.
+      // Recover the offset for anchors placed between candles.
       const center = scale.logicalToCoordinate(index);
       const next = scale.logicalToCoordinate((index + 1) as Logical);
       const fraction = center === null || next === null || next === center ? 0 : (p.x - center) / (next - center);
-      return { time: Math.round((first + (index + fraction) * period) / DAY) * DAY, price: Math.round(price * 100) / 100 };
+      const precision = period < DAY ? MINUTE : DAY;
+      return { time: Math.round((first + (index + fraction) * period) / precision) * precision, price: Math.round(price * 100) / 100 };
     },
   };
 }

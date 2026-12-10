@@ -1,5 +1,16 @@
+export const MINUTE = 60;
 export const DAY = 86_400;
 export const WEEK = 7 * DAY;
+export const INTERVAL_SECONDS = {
+  '1m': MINUTE,
+  '5m': 300,
+  '30m': 1_800,
+  '1h': 3_600,
+  '3h': 10_800,
+  '4h': 14_400,
+  D: DAY,
+  W: WEEK,
+} as const;
 
 export const MARKETS = {
   BTCUSDT: { name: 'Bitcoin / USDT', source: 'Binance reference', base: 24_000, seed: 7283 },
@@ -7,10 +18,15 @@ export const MARKETS = {
 } as const;
 
 export type Market = keyof typeof MARKETS;
-export type Interval = 'D' | 'W';
+export type Interval = keyof typeof INTERVAL_SECONDS;
+export type SessionInterval = 'D' | 'W';
+type IntradayInterval = Exclude<Interval, SessionInterval>;
 export type Candle = { time: number; open: number; high: number; low: number; close: number };
 export type History = { daily: Candle[]; weekly: Candle[] };
 type Headline = { title: string; publisher: string; date: string };
+
+export const isInterval = (value: unknown): value is Interval =>
+  typeof value === 'string' && Object.hasOwn(INTERVAL_SECONDS, value);
 
 export const HEADLINES: Record<Market, readonly Headline[]> = {
   BTCUSDT: [
@@ -60,5 +76,57 @@ function makeHistory(market: Market): History {
 
 export const HISTORY = { BTCUSDT: makeHistory('BTCUSDT'), XAUUSD: makeHistory('XAUUSD') };
 
-export const barsFor = (history: History, interval: Interval) => interval === 'D' ? history.daily : history.weekly;
-export const closeDate = (time: number) => new Date(time * 1000).toISOString().slice(0, 10);
+const intradayCache = new WeakMap<History, Map<IntradayInterval, Candle[]>>();
+
+function makeIntraday(daily: Candle[], seconds: number): Candle[] {
+  // Keep the 1m preview bounded while giving the longer intervals room for MA warmup.
+  const sessions = Math.max(14, Math.ceil(2_200 * seconds / DAY));
+  const earlyTurn = DAY / 4;
+  const lateTurn = DAY * 3 / 4;
+  const result: Candle[] = [];
+
+  for (const { time, open, high, low, close } of daily.slice(-sessions)) {
+    const [first, second] = close >= open ? [low, high] : [high, low];
+    const priceAt = (offset: number) => {
+      if (offset < earlyTurn) return open + (first - open) * offset / earlyTurn;
+      if (offset < lateTurn) return first + (second - first) * (offset - earlyTurn) / (lateTurn - earlyTurn);
+      return second + (close - second) * (offset - lateTurn) / (DAY - lateTurn);
+    };
+
+    let openPrice = open;
+    for (let end = seconds; end <= DAY; end += seconds) {
+      const start = end - seconds;
+      const closePrice = end === DAY ? close : priceAt(end);
+      let highPrice = Math.max(openPrice, closePrice);
+      let lowPrice = Math.min(openPrice, closePrice);
+      if (start < earlyTurn && earlyTurn < end) {
+        highPrice = Math.max(highPrice, first);
+        lowPrice = Math.min(lowPrice, first);
+      }
+      if (start < lateTurn && lateTurn < end) {
+        highPrice = Math.max(highPrice, second);
+        lowPrice = Math.min(lowPrice, second);
+      }
+      result.push({ time: time - DAY + end, open: openPrice, high: highPrice, low: lowPrice, close: closePrice });
+      openPrice = closePrice;
+    }
+  }
+  return result;
+}
+
+export function barsFor(history: History, interval: Interval): Candle[] {
+  if (interval === 'D') return history.daily;
+  if (interval === 'W') return history.weekly;
+
+  let intervals = intradayCache.get(history);
+  if (!intervals) {
+    intervals = new Map();
+    intradayCache.set(history, intervals);
+  }
+  let candles = intervals.get(interval);
+  if (!candles) {
+    candles = makeIntraday(history.daily, INTERVAL_SECONDS[interval]);
+    intervals.set(interval, candles);
+  }
+  return candles;
+}

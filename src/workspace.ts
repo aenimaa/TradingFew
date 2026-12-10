@@ -1,5 +1,5 @@
 import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageSettings } from './averages.ts';
-import { DAY, type Interval, type Market } from './market.ts';
+import { MINUTE, isInterval, type Interval, type Market } from './market.ts';
 
 export const DRAWING_TYPES = {
   zone: { label: 'Price zone', points: 2 },
@@ -42,7 +42,7 @@ export const defaultWorkspace = (): Workspace => ({
 
 export function validAnchors(type: DrawingType, anchors: Anchor[]) {
   return anchors.length === DRAWING_TYPES[type].points
-    && anchors.every(({ time, price }) => Number.isInteger(time) && time % DAY === 0
+    && anchors.every(({ time, price }) => Number.isInteger(time) && time % MINUTE === 0
       && time >= 0 && time <= Date.UTC(2100, 0, 1) / 1000
       && Number.isFinite(price) && price > 0 && price <= 1e9)
     && (type !== 'channel' || anchors[0].time !== anchors[1].time);
@@ -111,8 +111,7 @@ function readWorkspacePayload(payload: unknown): Workspace {
   requireValid(typeof name === 'string' && name.trim().length > 0 && name.length <= 48, 'The layout name is invalid.');
   requireValid(market === 'BTCUSDT' || market === 'XAUUSD', 'The selected symbol is unsupported.');
   const periods = record(intervals, 'The chart timeframes are missing.');
-  requireValid((periods.BTCUSDT === 'D' || periods.BTCUSDT === 'W')
-    && (periods.XAUUSD === 'D' || periods.XAUUSD === 'W'), 'A chart timeframe is invalid.');
+  requireValid(isInterval(periods.BTCUSDT) && isInterval(periods.XAUUSD), 'A chart timeframe is invalid.');
   const { lengths, mode, smoothingDays } = record(averages, 'The indicator settings are missing.');
   requireValid(Array.isArray(lengths) && lengths.length === 4 && lengths.every(value => integerBetween(value, 1, MAX_LENGTH)),
     'The moving-average lengths are invalid.');
