@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateAverages } from '../src/averages.ts';
-import { aggregateThreeHours, completedKlines } from '../src/binance.ts';
-import { BINANCE_BTC, DAY, WEEK } from '../src/market.ts';
+import { completedKlines } from '../src/binance.ts';
+import { aggregateThreeHours, BINANCE_BTC, DAY, WEEK } from '../src/market.ts';
 import { decodeWorkspace, defaultWorkspace, encodeWorkspace } from '../src/workspace.ts';
 
 const day = Date.UTC(2026, 11, 7) / 1000;

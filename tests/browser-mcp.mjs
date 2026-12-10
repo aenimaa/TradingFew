@@ -113,7 +113,7 @@ async function createAndExport(page, { url, count, backup, screenshot }, activeB
     await page.getByLabel('Anchor 1 price', { exact: true }).fill(String(57_000 + index * 80));
     await page.getByRole('button', { name: 'Save drawing' }).click();
   }
-  await page.getByRole('button', { name: /XAUUSD/ }).click();
+  await page.locator('[data-market="XAUUSD"]').click();
   check(await countText() === '0', 'BTC drawings leaked into the gold chart.');
   check(await page.getByRole('button', { name: '1W' }).getAttribute('aria-pressed') === 'true', 'Gold should start in 1W.');
   await page.getByRole('button', { name: 'Level', exact: true }).click();
@@ -155,7 +155,7 @@ async function createAndExport(page, { url, count, backup, screenshot }, activeB
   }
   await page.getByRole('button', { name: '1W', exact: true }).click();
   await page.getByRole('button', { name: '1D', exact: true }).click();
-  await page.getByRole('button', { name: /XAUUSD/ }).click();
+  await page.locator('[data-market="XAUUSD"]').click();
   check(await countText() === '1', 'Gold drawings must stay separate after adding more Bitcoin drawings.');
   await page.locator('[data-market="BTCUSDT"]').click();
   const before = await stored();
@@ -200,7 +200,7 @@ async function restoreFresh(page, { url, count, backup, backupData }, activeBack
   await page.getByLabel('Anchor 1 price', { exact: true }).fill('58999');
   await page.getByLabel('Color', { exact: true }).fill('#8ca9ff');
   await page.getByRole('button', { name: 'Save drawing' }).click();
-  await page.getByRole('button', { name: /XAUUSD/ }).click();
+  await page.locator('[data-market="XAUUSD"]').click();
   check(await countText() === '1', 'Restored gold drawings are not isolated.');
   check(JSON.stringify((await stored()).workspace.drawings.XAUUSD) === JSON.stringify(backupData.workspace.drawings.XAUUSD),
     'Editing Bitcoin altered gold drawing data.');
@@ -290,7 +290,7 @@ async function pilot(page, { url, screenshot }, activeBackup) {
     values: [['2026-09-10', '56000'], ['2026-10-05', '57300']],
   });
   await page.screenshot({ path: screenshot });
-  await page.getByRole('button', { name: /XAUUSD/ }).click();
+  await page.locator('[data-market="XAUUSD"]').click();
   const goldQuote = await price.textContent();
   const goldTime = await update.getAttribute('datetime');
   check(await page.locator('#market-symbol').textContent() === 'XAUUSD' && goldQuote !== btcQuote && goldTime !== btcTime,
@@ -315,7 +315,7 @@ async function pilot(page, { url, screenshot }, activeBackup) {
   check(await count.textContent() === '0', 'The new layout copied drawings from the old layout.');
   await page.getByLabel('Length 1', { exact: true }).fill('27');
   await page.getByRole('button', { name: 'Apply' }).click();
-  await page.getByRole('button', { name: /XAUUSD/ }).click();
+  await page.locator('[data-market="XAUUSD"]').click();
   await page.reload();
   check(await layoutName.inputValue() === 'Second study' && await page.locator('#market-symbol').textContent() === 'XAUUSD',
     'The second layout name or active symbol was lost on reload.');
@@ -359,7 +359,7 @@ async function pilot(page, { url, screenshot }, activeBackup) {
   return { pilot: 'Quote and headline switching, named layouts, legacy restore, and intraday controls passed.', btc, gold };
 }
 
-async function binanceFeed(page, { url }, activeBackup) {
+async function marketFeeds(page, { url }, activeBackup) {
   page.setDefaultTimeout(8000);
   const check = (condition, label) => { if (!condition) throw new Error(label); };
   const day = 86_400_000;
@@ -367,9 +367,32 @@ async function binanceFeed(page, { url }, activeBackup) {
   const now = monday + 3 * day + 45_000;
   let blocked = false;
   const requests = [];
+  const goldRequests = [];
   const unexpected = [];
   const runtimeErrors = [];
   page.on('pageerror', error => runtimeErrors.push(error.message));
+  let goldUnavailable = false;
+  await page.route('**/api/twelve-data/xauusd?*', async route => {
+    const request = route.request();
+    const interval = new URL(request.url()).searchParams.get('interval');
+    goldRequests.push(interval);
+    check(request.headers()['x-tradingfew-local'] === '1' && !request.headers().authorization,
+      'The browser did not use the local gold route without credentials.');
+    if (goldUnavailable) {
+      return route.fulfill({ status: 503, json: { error: 'Set TWELVE_DATA_API_KEY in .env.local, then restart TradingFew.' } });
+    }
+    const candles = (first, count, duration) => Array.from({ length: count }, (_, index) => {
+      const time = (first + index * duration) / 1000;
+      return { time, closedAt: time + duration / 1000, open: 100, close: 103, low: 98, high: 105 };
+    });
+    return route.fulfill({ json: {
+      history: {
+        daily: candles(monday - 10 * day, 12, day),
+        weekly: candles(Date.UTC(2014, 0, 6), 674, 7 * day),
+        intraday: {},
+      }, quote: { price: 109.85, timeMs: now - 45_000 },
+    } });
+  });
   await page.route('https://data-api.binance.vision/api/v3/**', async route => {
     const request = new URL(route.request().url());
     const endpoint = request.pathname.split('/').at(-1);
@@ -399,7 +422,7 @@ async function binanceFeed(page, { url }, activeBackup) {
   const timeframe = name => page.getByRole('button', { name, exact: true });
   const chart = page.locator('#chart');
   await chart.locator('canvas').first().waitFor();
-  check(requests.length === 0, 'The demo requested Binance prices.');
+  check(requests.length === 0 && goldRequests.length === 0, 'The demo requested provider prices.');
   const placeLevel = async () => {
     await page.getByRole('button', { name: 'Level', exact: true }).click();
     const box = await chart.boundingBox();
@@ -435,9 +458,31 @@ async function binanceFeed(page, { url }, activeBackup) {
   await btn('BTCUSDT').click();
   check(await quoteStatus.textContent() === 'Synthetic close', 'The demo did not reopen after the Binance failure.');
   check(await page.locator('#drawing-count').textContent() === '1', 'The demo drawing was lost.');
+
+  await btn('TWELVEDATA:XAUUSD').click();
+  await quoteStatus.filter({ hasText: 'Latest Twelve Data minute' }).waitFor();
+  check(goldRequests.join() === 'W', 'Twelve Data gold did not open on a weekly chart.');
+  check(await page.locator('#last-price').textContent() === '109.85', 'Gold did not display the new provider price.');
+  check(await page.locator('#quote-time').getAttribute('datetime') === new Date(now - 45_000).toISOString(),
+    'Gold did not display the provider timestamp.');
+  await placeLevel();
+  await timeframe('1D').click();
+  await quoteStatus.filter({ hasText: 'Latest Twelve Data minute' }).waitFor();
+  check(goldRequests.at(-1) === 'D' && await page.locator('#drawing-count').textContent() === '1',
+    'Gold did not reopen its drawing on the selected chart timeframe.');
+  const goldSaved = await activeBackup(page);
+  check(goldSaved.workspace.drawings.XAUUSD.length === 0 && goldSaved.workspace.drawings['TWELVEDATA:XAUUSD'].length === 1,
+    'The replacement gold feed shared the demo drawing set.');
+  check(!JSON.stringify(goldSaved).includes('109.85'), 'Gold prices were written into the layout.');
+  goldUnavailable = true;
+  await page.getByRole('button', { name: 'Refresh Twelve Data' }).click();
+  await quoteStatus.filter({ hasText: 'Refresh failed' }).waitFor();
+  await page.reload();
+  await page.getByRole('status').filter({ hasText: 'Set TWELVE_DATA_API_KEY' }).waitFor();
+  check(await page.locator('#last-price').textContent() === '—', 'A missing gold key showed a saved or fake price.');
   check(unexpected.length === 0, unexpected.join('\n'));
   check(runtimeErrors.length === 0, runtimeErrors.join('\n'));
-  return 'Binance chart, timestamped trade, UTC 3h sourcing, drawing isolation, and access denial passed using mocked data.';
+  return 'Binance and Twelve Data passed mocked checks for quote timestamps, timeframes, drawing isolation, and unavailable feeds.';
 }
 
 try {
@@ -460,7 +505,7 @@ try {
   }
   console.log(await runScenario(pilot, { url, screenshot: join(output, 'pilot.png') }));
   await call('browser_close');
-  console.log(await runScenario(binanceFeed, { url }));
+  console.log(await runScenario(marketFeeds, { url }));
   await call('browser_close');
 } finally {
   server.stdin.end();

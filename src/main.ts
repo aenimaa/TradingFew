@@ -1,8 +1,11 @@
 import './style.css';
 import { createStudy } from './chart.ts';
-import { loadBinance, type BinanceSnapshot } from './binance.ts';
+import { loadBinance } from './binance.ts';
 import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
-import { BINANCE_BTC, DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, isInterval, type Market } from './market.ts';
+import {
+  BINANCE_BTC, DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, TWELVE_GOLD, isInterval, isLiveMarket,
+  type Interval, type LiveMarket, type Market, type MarketSnapshot,
+} from './market.ts';
 import {
   activeWorkspace, addLayout, decodeWorkspace, defaultCatalog, DRAWING_TYPES, encodeWorkspace, MAX_BACKUP_SIZE,
   readLayoutCatalog, saveLayoutCatalog, updateActiveLayout, validAnchors,
@@ -25,8 +28,12 @@ const tools = document.querySelectorAll<HTMLButtonElement>('[data-tool]');
 const intervalButtons = document.querySelectorAll<HTMLButtonElement>('[data-interval]');
 const currency = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const watchEntries = new Map<Market, { button: HTMLButtonElement; price: HTMLElement; change: HTMLElement }>();
-const refreshButton = byId<HTMLButtonElement>('refresh-binance');
+const refreshButton = byId<HTMLButtonElement>('refresh-market');
 const onLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const liveLabels = {
+  [BINANCE_BTC]: { provider: 'Binance', quote: 'Last Binance trade', sourceId: 'binance' },
+  [TWELVE_GOLD]: { provider: 'Twelve Data', quote: 'Latest Twelve Data minute', sourceId: 'twelve-data' },
+};
 
 let catalog: LayoutCatalog;
 let selected: string | null = null;
@@ -34,9 +41,9 @@ let tool: DrawingType | 'select' = 'select';
 let draft: Anchor[] = [];
 let drag: { pointerId: number; index: number; drawing: Drawing } | null = null;
 let restoreRequest = 0;
-let binance: BinanceSnapshot | null = null;
-let binanceRequest: AbortController | null = null;
-let binanceError: string | null = null;
+const liveData: Partial<Record<LiveMarket, MarketSnapshot>> = {};
+const liveErrors: Partial<Record<LiveMarket, string>> = {};
+let marketRequest: AbortController | null = null;
 
 function message(content: string, error = false) {
   status.textContent = content;
@@ -86,20 +93,26 @@ function saveDrawing(drawing: Drawing) {
   return true;
 }
 
-const historyFor = (market: Market) => market === BINANCE_BTC ? binance?.history ?? null : HISTORY[market];
+const historyFor = (market: Market) => isLiveMarket(market) ? liveData[market]?.history ?? null : HISTORY[market];
 
 function quote(market: Market) {
   const bars = historyFor(market)?.daily;
   if (!bars?.length) return null;
   const lastClose = bars[bars.length - 1];
-  const displayed = market === BINANCE_BTC && binance
-    ? binance.trade : { price: lastClose.close, timeMs: lastClose.time * 1000 };
-  const reference = market === BINANCE_BTC ? lastClose : bars[bars.length - 2];
-  const change = 100 * (displayed.price / reference.close - 1);
+  const live = isLiveMarket(market);
+  const displayed = (live ? liveData[market]?.quote : undefined) ?? { price: lastClose.close, timeMs: lastClose.time * 1000 };
+  // On a weekend or delayed feed the latest quote may belong to a day that already closed.
+  let reference = live ? lastClose : bars[bars.length - 2];
+  if (market === TWELVE_GOLD) {
+    let index = bars.length - 1;
+    while (index >= 0 && (bars[index].closedAt ?? bars[index].time) * 1000 > displayed.timeMs) index--;
+    reference = bars[index];
+  }
+  const change = reference ? 100 * (displayed.price / reference.close - 1) : null;
   return {
     price: currency.format(displayed.price),
-    change: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`,
-    direction: change >= 0 ? 'up' : 'down',
+    change: change === null ? '' : `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`,
+    direction: change === null ? '' : change >= 0 ? 'up' : 'down',
     time: new Date(displayed.timeMs).toISOString(),
   };
 }
@@ -108,7 +121,7 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   const button = document.createElement('button');
   button.type = 'button';
   button.dataset.market = market;
-  button.disabled = market === BINANCE_BTC && !onLocalhost;
+  button.disabled = isLiveMarket(market) && !onLocalhost;
   const identity = document.createElement('span');
   const symbol = document.createElement('strong');
   const source = document.createElement('small');
@@ -119,7 +132,7 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   values.className = 'market-entry';
   const price = document.createElement('span');
   const change = document.createElement('small');
-  change.title = market === BINANCE_BTC ? 'Change since the latest completed daily close' : 'Synthetic daily change';
+  change.title = isLiveMarket(market) ? 'Change since the daily close preceding the quote' : 'Synthetic daily change';
   values.append(price, change);
   button.append(identity, values);
   button.addEventListener('click', () => {
@@ -134,11 +147,11 @@ for (const market of Object.keys(MARKETS) as Market[]) {
 
 function renderNews(market: Market) {
   const container = byId('news');
-  byId('news-source').textContent = market === BINANCE_BTC ? '' : 'Synthetic';
-  const list = market === BINANCE_BTC ? [] : HEADLINES[market];
+  byId('news-source').textContent = isLiveMarket(market) ? '' : 'Synthetic';
+  const list = isLiveMarket(market) ? [] : HEADLINES[market];
   if (list.length === 0) {
     const empty = document.createElement('p');
-    empty.textContent = market === BINANCE_BTC ? 'No linked news feed for Binance Spot.' : `No synthetic headlines for ${market}.`;
+    empty.textContent = isLiveMarket(market) ? `No linked news feed for ${MARKETS[market].source}.` : `No synthetic headlines for ${market}.`;
     container.replaceChildren(empty);
     return;
   }
@@ -161,25 +174,27 @@ function renderNews(market: Market) {
 }
 
 function renderQuotes(market: Market) {
-  const real = market === BINANCE_BTC;
+  const real = isLiveMarket(market);
   const current = quote(market);
   byId('last-price').textContent = current?.price ?? '—';
   const changeElement = byId('market-change');
-  changeElement.textContent = current ? `${current.change} ${real ? 'since daily close' : 'daily'}` : '';
+  changeElement.textContent = current?.change ? `${current.change} ${real ? 'since daily close' : 'daily'}` : '';
   changeElement.dataset.direction = current?.direction ?? '';
   const quoteTime = byId<HTMLTimeElement>('quote-time');
   quoteTime.dateTime = current?.time ?? '';
-  quoteTime.textContent = current ? `${current.time.slice(0, real ? 19 : 16).replace('T', ' ')} UTC` : '';
+  quoteTime.textContent = current ? `${current.time.slice(0, market === BINANCE_BTC ? 19 : 16).replace('T', ' ')} UTC` : '';
   const quoteStatus = byId('quote-status');
   quoteStatus.textContent = 'Synthetic close';
   if (real) {
-    if (!onLocalhost) quoteStatus.textContent = 'Binance is available in the local pilot';
-    else if (binanceRequest) quoteStatus.textContent = 'Fetching from Binance';
-    else if (binanceError) quoteStatus.textContent = current ? 'Refresh failed · last Binance trade' : 'Binance unavailable';
-    else quoteStatus.textContent = 'Last Binance trade';
+    const labels = liveLabels[market];
+    if (!onLocalhost) quoteStatus.textContent = `${labels.provider} is available in the local pilot`;
+    else if (marketRequest) quoteStatus.textContent = `Fetching from ${labels.provider}`;
+    else if (liveErrors[market]) quoteStatus.textContent = current ? `Refresh failed · ${labels.quote.toLowerCase()}` : `${labels.provider} unavailable`;
+    else quoteStatus.textContent = labels.quote;
+    refreshButton.textContent = `Refresh ${labels.provider}`;
   }
   refreshButton.hidden = !real || !onLocalhost;
-  refreshButton.disabled = binanceRequest !== null;
+  refreshButton.disabled = marketRequest !== null;
 
   for (const [symbol, entry] of watchEntries) {
     const item = quote(symbol);
@@ -192,12 +207,12 @@ function renderQuotes(market: Market) {
 
 function renderMarket() {
   const { market, intervals, averages } = workspace();
-  const real = market === BINANCE_BTC;
+  const real = isLiveMarket(market);
   byId('market-symbol').textContent = market;
   byId('market-name').textContent = MARKETS[market].name;
   const source = byId('market-source');
-  source.textContent = real ? 'Binance Spot' : 'Synthetic data';
-  source.dataset.source = real ? 'binance' : 'demo';
+  source.textContent = real ? MARKETS[market].source : 'Synthetic data';
+  source.dataset.source = real ? liveLabels[market].sourceId : 'demo';
   renderQuotes(market);
   for (const button of intervalButtons) {
     button.setAttribute('aria-pressed', String(button.dataset.interval === intervals[market]));
@@ -208,39 +223,57 @@ function renderMarket() {
   renderNews(market);
 }
 
-async function refreshBinance() {
+async function loadMarket(market: LiveMarket, interval: Interval, signal: AbortSignal): Promise<MarketSnapshot> {
+  if (market === BINANCE_BTC) {
+    const { history, trade } = await loadBinance(interval, signal);
+    return { history, quote: trade };
+  }
+  const response = await fetch(`/api/twelve-data/xauusd?interval=${interval}`, {
+    signal, headers: { 'X-TradingFew-Local': '1' }, credentials: 'omit', cache: 'no-store',
+  });
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('Open TradingFew with the local Vite server to use Twelve Data.');
+  }
+  if (!response.ok) {
+    const { error } = await response.json();
+    throw new Error(typeof error === 'string' ? error : 'Twelve Data is unavailable.');
+  }
+  return response.json();
+}
+
+async function refreshMarket() {
   const { market, intervals } = workspace();
-  if (market !== BINANCE_BTC || !onLocalhost || binanceRequest) return;
+  if (!isLiveMarket(market) || !onLocalhost || marketRequest) return;
   const request = new AbortController();
-  binanceRequest = request;
-  binanceError = null;
+  marketRequest = request;
+  delete liveErrors[market];
   renderQuotes(market);
   try {
-    const snapshot = await loadBinance(intervals[market], request.signal);
-    if (binanceRequest !== request) return;
-    binance = snapshot;
-    message('Binance Spot updated. The chart uses completed candles.');
+    const snapshot = await loadMarket(market, intervals[market], request.signal);
+    if (marketRequest !== request) return;
+    liveData[market] = snapshot;
+    message(`${MARKETS[market].source} updated. The chart uses completed candles.`);
   } catch (error) {
-    if (binanceRequest !== request) return;
+    if (marketRequest !== request) return;
     request.abort();
-    binanceError = error instanceof Error ? error.message : 'Binance could not be reached.';
-    message(binanceError, true);
+    liveErrors[market] = error instanceof Error ? error.message : `${liveLabels[market].provider} could not be reached.`;
+    message(liveErrors[market], true);
   } finally {
-    if (binanceRequest === request) {
-      binanceRequest = null;
+    if (marketRequest === request) {
+      marketRequest = null;
       renderMarket();
     }
   }
 }
 
 function openMarket() {
-  binanceRequest?.abort();
-  binanceRequest = null;
-  if (workspace().market === BINANCE_BTC) void refreshBinance();
+  marketRequest?.abort();
+  marketRequest = null;
+  if (isLiveMarket(workspace().market)) void refreshMarket();
   renderMarket();
 }
 
-refreshButton.addEventListener('click', () => void refreshBinance());
+refreshButton.addEventListener('click', () => void refreshMarket());
 
 function renderAverageSettings() {
   const { lengths, mode, smoothingDays } = workspace().averages;

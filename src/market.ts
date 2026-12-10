@@ -2,6 +2,7 @@ export const MINUTE = 60;
 export const DAY = 86_400;
 export const WEEK = 7 * DAY;
 export const BINANCE_BTC = 'BINANCE:BTCUSDT';
+export const TWELVE_GOLD = 'TWELVEDATA:XAUUSD';
 export const INTERVAL_SECONDS = {
   '1m': MINUTE,
   '5m': 300,
@@ -17,21 +18,42 @@ export const MARKETS = {
   BTCUSDT: { name: 'Bitcoin / USDT', source: 'Demo data', base: 24_000, seed: 7283 },
   XAUUSD: { name: 'Gold / US Dollar', source: 'Demo data', base: 1_620, seed: 1193 },
   [BINANCE_BTC]: { name: 'Bitcoin / USDT', source: 'Binance Spot' },
+  [TWELVE_GOLD]: { name: 'Gold Spot / US Dollar', source: 'Twelve Data aggregate' },
 } as const;
 
 export type Market = keyof typeof MARKETS;
-type DemoMarket = Exclude<Market, typeof BINANCE_BTC>;
+export type LiveMarket = typeof BINANCE_BTC | typeof TWELVE_GOLD;
+type DemoMarket = Exclude<Market, LiveMarket>;
 export type Interval = keyof typeof INTERVAL_SECONDS;
 export type SessionInterval = 'D' | 'W';
 export type IntradayInterval = Exclude<Interval, SessionInterval>;
 export type Candle = { time: number; closedAt?: number; open: number; high: number; low: number; close: number };
 export type History = { daily: Candle[]; weekly: Candle[]; intraday?: Partial<Record<IntradayInterval, Candle[]>> };
+export type MarketSnapshot = { history: History; quote: { price: number; timeMs: number } };
 type Headline = { title: string; publisher: string; date: string };
 
 export const candleCloseTime = (bar: Candle): number => bar.closedAt ?? bar.time;
 
 export const isInterval = (value: unknown): value is Interval =>
   typeof value === 'string' && Object.hasOwn(INTERVAL_SECONDS, value);
+
+export const isLiveMarket = (market: Market): market is LiveMarket => market === BINANCE_BTC || market === TWELVE_GOLD;
+
+export function aggregateThreeHours(hours: Candle[]): Candle[] {
+  const result: Candle[] = [];
+  const hour = INTERVAL_SECONDS['1h'];
+  const period = INTERVAL_SECONDS['3h'];
+  for (let index = 0; index + 2 < hours.length; index++) {
+    const [first, middle, last] = hours.slice(index, index + 3);
+    if (first.time % period !== 0 || middle.time !== first.time + hour || last.time !== middle.time + hour) continue;
+    result.push({
+      time: first.time, closedAt: last.closedAt, open: first.open, close: last.close,
+      high: Math.max(first.high, middle.high, last.high), low: Math.min(first.low, middle.low, last.low),
+    });
+    index += 2;
+  }
+  return result;
+}
 
 export const HEADLINES: Record<DemoMarket, readonly Headline[]> = {
   BTCUSDT: [

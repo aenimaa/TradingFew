@@ -1,4 +1,4 @@
-import { INTERVAL_SECONDS, type Candle, type History, type Interval } from './market.ts';
+import { aggregateThreeHours, INTERVAL_SECONDS, type Candle, type History, type Interval } from './market.ts';
 
 const BASE_URL = 'https://data-api.binance.vision/api/v3/';
 const PAGE_SIZE = 1_000;
@@ -42,22 +42,6 @@ export function completedKlines(payload: unknown, cutoffMs: number, interval: In
     byTime.set(time, { time, closedAt: (row[6] + 1) / 1000, open, high, low, close });
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
-}
-
-export function aggregateThreeHours(hours: Candle[]): Candle[] {
-  const result: Candle[] = [];
-  const hour = INTERVAL_SECONDS['1h'];
-  const period = INTERVAL_SECONDS['3h'];
-  for (let index = 0; index + 2 < hours.length; index++) {
-    const [first, middle, last] = hours.slice(index, index + 3);
-    if (first.time % period !== 0 || middle.time !== first.time + hour || last.time !== middle.time + hour) continue;
-    result.push({
-      time: first.time, closedAt: last.closedAt, open: first.open, close: last.close,
-      high: Math.max(first.high, middle.high, last.high), low: Math.min(first.low, middle.low, last.low),
-    });
-    index += 2;
-  }
-  return result;
 }
 
 export async function loadBinance(interval: Interval, signal: AbortSignal): Promise<BinanceSnapshot> {
