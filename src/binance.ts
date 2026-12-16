@@ -1,7 +1,10 @@
-import { aggregateThreeHours, INTERVAL_SECONDS, type Candle, type History, type Interval } from './market.ts';
+import { aggregateThreeHours, DAY, INTERVAL_SECONDS, type Candle, type History, type Interval } from './market.ts';
+import type { AverageSettings } from './averages.ts';
 
 const BASE_URL = 'https://data-api.binance.vision/api/v3/';
 const PAGE_SIZE = 1_000;
+// Local budget for the selected intraday series, separate from the provider's page size.
+const MAX_INTRADAY_PAGES = 16;
 const WINDOWS = {
   '1m': { native: '1m', pages: 10 },
   '5m': { native: '5m', pages: 3 },
@@ -44,12 +47,14 @@ export function completedKlines(payload: unknown, cutoffMs: number, interval: In
   return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
-export async function loadBinance(interval: Interval, signal: AbortSignal): Promise<BinanceSnapshot> {
+export async function loadBinance(
+  interval: Interval, signal: AbortSignal, settings?: AverageSettings, request: typeof fetch = fetch,
+): Promise<BinanceSnapshot> {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
   async function get(path: string, params = new URLSearchParams()): Promise<unknown> {
     const url = new URL(path, BASE_URL);
     url.search = params.toString();
-    const response = await fetch(url, { signal: requestSignal, credentials: 'omit', cache: 'no-store' });
+    const response = await request(url, { signal: requestSignal, credentials: 'omit', cache: 'no-store' });
     if (response.status === 451 || response.status === 403) throw new Error(`Binance denied access (HTTP ${response.status}).`);
     if (response.status === 429 || response.status === 418) throw new Error('Binance is rate-limiting requests. Try again later.');
     if (!response.ok) throw new Error(`Binance returned HTTP ${response.status}.`);
@@ -61,11 +66,12 @@ export async function loadBinance(interval: Interval, signal: AbortSignal): Prom
   if (!epochMs(serverTime)) throw new Error('Binance did not return a valid exchange clock.');
   const cutoffMs = serverTime;
 
-  async function historyPages(native: Exclude<Interval, '3h'>, pages: number): Promise<Candle[]> {
+  async function historyPages(native: Exclude<Interval, '3h'>, pages: number, targetOpen?: number): Promise<Candle[]> {
     const batches: Candle[][] = [];
     const nativeName = native === 'D' ? '1d' : native === 'W' ? '1w' : native;
     let endTime = cutoffMs;
-    for (let page = 0; page < pages; page++) {
+    const limit = targetOpen === undefined ? pages : MAX_INTRADAY_PAGES;
+    for (let page = 0; page < limit; page++) {
       const payload = await get('klines', new URLSearchParams({
         symbol: 'BTCUSDT', interval: nativeName, limit: String(PAGE_SIZE), timeZone: '0', endTime: String(endTime),
       }));
@@ -75,6 +81,7 @@ export async function loadBinance(interval: Interval, signal: AbortSignal): Prom
       if (candles[candles.length - 1].time * 1000 > endTime) throw new Error('Binance returned overlapping candle pages.');
       batches.unshift(candles);
       if ((payload as unknown[]).length < PAGE_SIZE || oldest === 0) break;
+      if (page + 1 >= pages && targetOpen !== undefined && candles[0].time <= targetOpen) break;
       endTime = oldest - 1;
     }
     return batches.flat();
@@ -83,7 +90,23 @@ export async function loadBinance(interval: Interval, signal: AbortSignal): Prom
   function intradayHistory() {
     if (interval === 'D' || interval === 'W') return Promise.resolve([]);
     const { native, pages } = WINDOWS[interval];
-    return historyPages(native, pages).then(bars => interval === '3h' ? aggregateThreeHours(bars) : bars);
+    let targetOpen: number | undefined;
+    if (settings?.mode === 'chart' && settings.smoothingDays > 0) {
+      // Seed the longest SMMA by the first required UTC daily close. One
+      // more daily sample makes a line drawable even at exactly midnight.
+      const midnight = Math.floor(cutoffMs / 1000 / DAY) * DAY;
+      const step = INTERVAL_SECONDS[native];
+      const earliest = (Math.floor(cutoffMs / 1000 / step) - MAX_INTRADAY_PAGES * PAGE_SIZE + 1) * step;
+      // Shorter lines can still fit even if the longest one exceeds the budget.
+      const firstDay = midnight - (settings.smoothingDays - 1) * DAY;
+      const seeds = settings.lengths.map(length => firstDay - length * INTERVAL_SECONDS[interval]);
+      const seed = Math.min(...seeds.filter(time => time >= earliest));
+      if (Number.isFinite(seed)) {
+        const onlyOnePoint = cutoffMs / 1000 - midnight < INTERVAL_SECONDS[interval];
+        targetOpen = onlyOnePoint && seed - DAY >= earliest ? seed - DAY : seed;
+      }
+    }
+    return historyPages(native, pages, targetOpen).then(bars => interval === '3h' ? aggregateThreeHours(bars) : bars);
   }
 
   const [daily, weekly, intraday, trades] = await Promise.all([

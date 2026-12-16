@@ -3,7 +3,7 @@ import { createStudy } from './chart.ts';
 import type { Viewport } from './viewport.ts';
 import { createLayoutControls } from './layout-controls.ts';
 import { loadBinance } from './binance.ts';
-import { AVERAGE_COLORS, MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
+import { AVERAGE_COLORS, MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings, type LineCoverage } from './averages.ts';
 import {
   BINANCE_BTC, DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, TWELVE_GOLD, barsFor, candleCloseTime, isInterval, isLiveMarket,
   type Interval, type LiveMarket, type Market, type MarketSnapshot,
@@ -15,7 +15,7 @@ import {
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const chartHost = byId<HTMLDivElement>('chart');
-const view = createStudy(chartHost);
+const view = createStudy(chartHost, renderCoverage);
 const layoutName = byId<HTMLInputElement>('layout-name');
 const savedLayouts = byId<HTMLSelectElement>('saved-layouts');
 const objectList = byId<HTMLSelectElement>('object-list');
@@ -136,11 +136,11 @@ for (const market of Object.keys(MARKETS) as Market[]) {
 
 function renderNews(market: Market) {
   const container = byId('news');
-  byId('news-source').textContent = isLiveMarket(market) ? '' : 'Synthetic';
+  byId('news-source').textContent = isLiveMarket(market) ? 'Not connected' : 'Synthetic';
   const list = isLiveMarket(market) ? [] : HEADLINES[market];
   if (list.length === 0) {
     const empty = document.createElement('p');
-    empty.textContent = isLiveMarket(market) ? `No linked news feed for ${MARKETS[market].source}.` : `No synthetic headlines for ${market}.`;
+    empty.textContent = isLiveMarket(market) ? `No news feed connected for ${market}.` : `No synthetic headlines for ${market}.`;
     container.replaceChildren(empty);
     return;
   }
@@ -203,12 +203,13 @@ function renderQuotes(market: Market) {
     entry.change.textContent = item?.change ?? '';
     entry.change.dataset.direction = item?.direction ?? '';
     const failed = isLiveMarket(symbol) && liveErrors[symbol];
-    const warning = failed ? (item ? 'Refresh failed' : 'Unavailable') : item?.old ? 'Old quote' : '';
+    const loading = symbol === market && marketRequest;
+    const warning = loading ? 'Loading…' : failed ? (item ? 'Refresh failed' : 'Unavailable') : item?.old ? 'Old quote' : '';
     const stamp = item && isLiveMarket(symbol) ? item.time.slice(11, 16) + ' UTC' : '';
     entry.age.hidden = !stamp && !warning;
     entry.age.textContent = [warning, stamp].filter(Boolean).join(' · ');
     entry.age.title = item?.time ?? '';
-    entry.age.dataset.warning = String(!!warning);
+    entry.age.dataset.warning = String(!loading && !!warning);
   }
 }
 
@@ -233,7 +234,7 @@ function renderMarket() {
 
 async function loadMarket(market: LiveMarket, interval: Interval, signal: AbortSignal): Promise<MarketSnapshot> {
   if (market === BINANCE_BTC) {
-    const { history, trade } = await loadBinance(interval, signal);
+    const { history, trade } = await loadBinance(interval, signal, workspace().averages);
     return { history, quote: trade };
   }
   const response = await fetch(`/api/twelve-data/xauusd?interval=${interval}`, {
@@ -317,20 +318,56 @@ legend.addEventListener('click', () => {
   averageForm.querySelector('input')?.focus({ preventScroll: true });
 });
 
-function renderLegend() {
+function renderCoverage(coverage: LineCoverage[]) {
   const { lengths, mode, smoothingDays } = workspace().averages;
   const basis = { chart: 'Chart', D: 'Daily', W: 'Weekly' }[mode];
+  const notice = byId('average-history');
+  const missing = new Map<string, number[]>();
   legend.replaceChildren(`SMMA · ${basis}${smoothingDays ? ' + ' + smoothingDays + 'd' : ''}`);
   lengths.forEach((value, i) => {
     const item = document.createElement('span');
     item.style.color = AVERAGE_COLORS[i];
     item.textContent = String(value);
+    const line = coverage[i];
+    if (line) {
+      const { interval, availableBars, requiredBars, availableDays, requiredDays, points } = line;
+      const unit = interval === 'D' ? 'daily' : interval === 'W' ? 'weekly' : interval;
+      const bars = `${availableBars} of ${requiredBars} required ${unit} bars`;
+      const days = `${availableDays} of ${requiredDays} required daily samples after SMMA`;
+      item.title = `${availableBars} completed ${unit} bars · ${requiredBars} needed`
+        + (requiredDays ? ` · ${availableDays} daily samples · ${requiredDays} needed` : '');
+      if (points < 2) {
+        const reason = points === 1 ? 'One plotted value. A line needs two.'
+          : availableBars < requiredBars ? bars : days;
+        const group = missing.get(reason) ?? [];
+        group.push(value);
+        missing.set(reason, group);
+        item.dataset.short = 'true';
+        item.title = reason;
+      }
+    } else {
+      item.title = 'Waiting for completed candles';
+    }
     legend.append(item);
   });
+  legend.dataset.short = String(missing.size > 0);
+  legend.title = missing.size ? 'Some lines need more history. Open indicator settings for counts.' : 'Edit moving averages';
+  notice.replaceChildren();
+  notice.hidden = !missing.size;
+  for (const [reason, group] of missing) {
+    const row = document.createElement('p');
+    const name = document.createElement('strong');
+    name.textContent = `SMMA ${group.join(', ')}`;
+    row.append(name, ' · ', reason);
+    notice.append(row);
+  }
+  const { market, intervals } = workspace();
+  if (missing.size && market === BINANCE_BTC && mode === 'chart' && smoothingDays && INTERVAL_SECONDS[intervals[market]] < DAY) {
+    notice.append('Binance checks up to 16 intraday pages on refresh. For a longer history, try Daily mode.');
+  }
 }
 
 function renderAverageSettings() {
-  renderLegend();
   const { lengths, mode, smoothingDays } = workspace().averages;
   lengths.forEach((value, index) => {
     (averageForm.elements.namedItem(`length${index}`) as HTMLInputElement).value = String(value);
@@ -502,7 +539,6 @@ averageForm.addEventListener('submit', event => {
   const averages: AverageSettings = { lengths, smoothingDays, mode: String(data.get('mode')) as AverageMode };
   const active = workspace();
   if (persist({ ...active, averages }, 'Moving-average settings saved.')) {
-    renderLegend();
     view.setAverages(historyFor(active.market), active.intervals[active.market], averages);
   } else {
     renderAverageSettings();

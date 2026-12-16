@@ -1,12 +1,11 @@
 import {
-  aggregateThreeHours, INTERVAL_SECONDS, type Candle, type Interval, type MarketSnapshot,
+  aggregateThreeHours, INTERVAL_SECONDS, WEEK, type Candle, type Interval, type MarketSnapshot,
 } from '../src/market.ts';
 
 const SYMBOL = 'XAU/USD';
 const API = 'https://api.twelvedata.com/';
-const MARKET_TIMEZONE = 'Australia/Sydney';
-const GOLD_START = Date.UTC(2014, 0, 1) / 1000;
 const GOLD_FIRST_FULL_WEEK = Date.UTC(2014, 0, 6) / 1000;
+const MAX_ROWS = 5_000;
 const NATIVE_INTERVAL = {
   '1m': '1min', '5m': '5min', '30m': '30min', '1h': '1h', '3h': '1h', '4h': '4h', D: '1day', W: '1week',
 } as const;
@@ -57,14 +56,34 @@ function sessionClock(zone: string) {
   return (calendarMidnight: number) => calendarMidnight - offsetAt(calendarMidnight - offsetAt(calendarMidnight));
 }
 
+function validateGoldWeeks(weekly: Candle[], cutoff: number, sessionTime: (time: number) => number) {
+  // The reference series labels weeks by the Monday opening date. Check
+  // every completed exchange-local week, including a missing final week.
+  const opens = new Set(weekly.map(bar => bar.time));
+  if (!opens.has(GOLD_FIRST_FULL_WEEK)) {
+    invalid('no weekly XAU/USD history back to January 2014');
+  }
+  for (let time = GOLD_FIRST_FULL_WEEK; sessionTime(time + WEEK) <= cutoff; time += WEEK) {
+    if (!opens.has(time)) {
+      invalid(`incomplete XAU/USD history. Missing week of ${new Date(time * 1000).toISOString().slice(0, 10)}`);
+    }
+  }
+}
+
 function completedCandles(payload: Record<string, unknown>, cutoff: number, interval: Exclude<Interval, '3h'>): Candle[] {
   const meta = record(payload.meta);
   if (meta.symbol !== SYMBOL || meta.interval !== NATIVE_INTERVAL[interval]
-    || !Array.isArray(payload.values) || payload.values.length > 5000) invalid('an unexpected XAU/USD series');
+    || !Array.isArray(payload.values) || payload.values.length > MAX_ROWS) invalid('an unexpected XAU/USD series');
   const session = interval === 'D' || interval === 'W';
-  const toSessionTime = session
-    ? sessionClock(typeof meta.exchange_timezone === 'string' && meta.exchange_timezone ? meta.exchange_timezone : MARKET_TIMEZONE)
-    : null;
+  let toSessionTime;
+  if (session) {
+    if (typeof meta.exchange_timezone !== 'string' || !meta.exchange_timezone) invalid('no exchange timezone for XAU/USD');
+    try {
+      toSessionTime = sessionClock(meta.exchange_timezone);
+    } catch {
+      invalid('an unsupported session timezone');
+    }
+  }
   const span = INTERVAL_SECONDS[interval];
   const candles = new Map<number, Candle>();
   for (const value of payload.values) {
@@ -77,11 +96,15 @@ function completedCandles(payload: Record<string, unknown>, cutoff: number, inte
     // Keep daily and weekly chart labels on the provider dates, and use the actual close for MA sampling.
     const closedAt = toSessionTime ? toSessionTime(time + span) : time + span;
     if (closedAt > cutoff) continue;
+    if (interval === 'W' && (time - GOLD_FIRST_FULL_WEEK) % WEEK !== 0) invalid('an unexpected XAU/USD week opening date');
+    if (candles.has(time)) invalid('a duplicate candle time');
     const bar = { time, closedAt, open: price(open), high: price(high), low: price(low), close: price(close) };
     if (bar.low > Math.min(bar.open, bar.close) || bar.high < Math.max(bar.open, bar.close)) invalid('an invalid candle range');
     candles.set(time, bar);
   }
-  return [...candles.values()].sort((a, b) => a.time - b.time);
+  const result = [...candles.values()].sort((a, b) => a.time - b.time);
+  if (interval === 'W' && toSessionTime) validateGoldWeeks(result, cutoff, toSessionTime);
+  return result;
 }
 
 export async function loadTwelveData(
@@ -101,21 +124,18 @@ export async function loadTwelveData(
     return body;
   }
   async function history(selected: Exclude<Interval, '3h'>, params: Record<string, string>) {
-    const body = await get('time_series', { interval: NATIVE_INTERVAL[selected], ...params });
+    const body = await get('time_series', { interval: NATIVE_INTERVAL[selected], outputsize: String(MAX_ROWS), ...params });
     return completedCandles(body, now / 1000, selected);
   }
   const intradayInterval = interval === 'D' || interval === 'W' ? null : interval;
   try {
     const [daily, weekly, smallerBars, quote] = await Promise.all([
-      history('D', { outputsize: '5000' }),
-      history('W', { start_date: '2010-01-01', outputsize: '5000' }),
+      history('D', {}),
+      history('W', { start_date: '2010-01-01' }),
       intradayInterval && history(intradayInterval === '3h' ? '1h' : intradayInterval,
-        { outputsize: '5000', timezone: 'UTC' }),
+        { timezone: 'UTC' }),
       get('quote', { interval: '1min', timezone: 'UTC' }),
     ]);
-    if (!weekly.some(bar => bar.time >= GOLD_START && bar.time <= GOLD_FIRST_FULL_WEEK)) {
-      throw new TwelveDataError(502, 'The Twelve Data API response did not include weekly XAU/USD candles back to January 2014.');
-    }
     const intraday = interval === '3h' && smallerBars ? aggregateThreeHours(smallerBars) : smallerBars;
     if (daily.length < 2 || (intradayInterval && !intraday?.length)) invalid('insufficient completed candles');
     const time = quote.last_quote_at ?? quote.timestamp;

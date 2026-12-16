@@ -617,6 +617,45 @@ async function desktop(page, { url, output }) {
   return sizes;
 }
 
+async function indicatorHistory(page, { url, output }) {
+  page.setDefaultTimeout(8000);
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const notice = page.locator('#average-history');
+  const short = page.locator('#legend [data-short]');
+  const mode = page.locator('[name=mode]');
+  const days = page.locator('[name=smoothingDays]');
+  const apply = async () => {
+    await page.locator('#averages-form [type=submit]').click();
+    await page.locator('body[data-saving="false"]').waitFor();
+  };
+  await page.goto(url);
+  await page.locator('[data-interval="1m"]').click();
+  await days.fill('15');
+  await apply();
+  check(await short.count() === 4 && (await notice.innerText()).includes('14 of 15 required daily samples'),
+    'Short intraday series failed to explain missing smoothing samples.');
+  await page.reload();
+  await notice.waitFor();
+  check(await short.count() === 4 && await days.inputValue() === '15', 'History warning did not survive reload.');
+  await page.locator('#legend').click();
+  await page.screenshot({ path: output + '/indicator-history.png' });
+  await mode.selectOption('D');
+  await apply();
+  check(await short.count() === 0 && await notice.isHidden(), 'Daily mode did not clear the intraday shortage.');
+  await mode.selectOption('W');
+  await page.locator('[name=length3]').fill('500');
+  await apply();
+  check(await short.count() === 1 && await short.textContent() === '500'
+    && (await notice.innerText()).includes('360 of 500 required weekly bars'), 'Wrong per-line shortage.');
+  await page.locator('[data-market="XAUUSD"]').click();
+  check((await notice.innerText()).includes('359 of 500') && !await page.locator('#news li').count(),
+    'Gold retained Bitcoin coverage or demo headlines.');
+  check(!errors.length, errors.join('\n'));
+  return 'Indicator history counts, chart and fixed modes, reload and symbol isolation passed.';
+}
+
 async function marketFeeds(page, { url }, activeBackup) {
   page.setDefaultTimeout(8000);
   const check = (condition, label) => { if (!condition) throw new Error(label); };
@@ -802,6 +841,8 @@ async function marketFeeds(page, { url }, activeBackup) {
   const started = page.waitForRequest('**/api/v3/time');
   await page.locator('#refresh-market').click();
   await started;
+  check((await btn('BINANCE:BTCUSDT').innerText()).includes('Loading')
+    && (await page.locator('#news').innerText()).includes('BINANCE:BTCUSDT'), 'Loading state lost its market identity.');
   await btn('XAUUSD').click();
   release();
   holdClock = null;
@@ -840,6 +881,8 @@ async function marketFeeds(page, { url }, activeBackup) {
 
   await btn('TWELVEDATA:XAUUSD').click();
   await quoteStatus.filter({ hasText: 'Latest Twelve Data minute' }).waitFor();
+  check((await page.locator('#news').innerText()).includes('TWELVEDATA:XAUUSD')
+    && !await page.locator('#news li').count(), 'Gold news did not follow the selected provider.');
   check(goldRequests.join() === 'W', 'Twelve Data gold did not open on a weekly chart.');
   check(await page.locator('#last-price').textContent() === '109.85', 'Gold did not display the new provider price.');
   check(await page.locator('#quote-time').getAttribute('datetime') === new Date(now - 45_000).toISOString(),
@@ -859,6 +902,8 @@ async function marketFeeds(page, { url }, activeBackup) {
   await page.reload();
   await page.getByRole('status').filter({ hasText: 'Set TWELVE_DATA_API_KEY' }).waitFor();
   check(await page.locator('#last-price').textContent() === '—', 'A missing gold key showed a saved or fake price.');
+  check(await page.locator('#average-history').isHidden() && (await btn('TWELVEDATA:XAUUSD').innerText()).includes('Unavailable'),
+    'Unavailable data was confused with insufficient history.');
   check(unexpected.length === 0, unexpected.join('\n'));
   check(runtimeErrors.length === 0, runtimeErrors.join('\n'));
   return { feeds: 'Mocked quote age, late responses, drafts, view restoration and latest-bar following passed.', initial, prior, recent };
@@ -873,6 +918,8 @@ try {
   const runScenario = (scenario, settings) => call(run.name, {
     code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)}, ${activeBackup.toString()})`,
   });
+  console.log(await runScenario(indicatorHistory, { url, output }));
+  await call('browser_close');
   console.log(await runScenario(desktop, { url, output }));
   await call('browser_close');
   console.log(await runScenario(marketFeeds, { url }));

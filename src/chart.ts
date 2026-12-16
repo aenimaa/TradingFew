@@ -3,7 +3,7 @@ import {
   type IPrimitivePaneRenderer, type ISeriesPrimitive, type Logical, type SeriesAttachedParameter,
   type SeriesMarker, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
-import { AVERAGE_COLORS, calculateAverages, crossoverSignals, type AverageSettings } from './averages.ts';
+import { AVERAGE_COLORS, calculateStudy, crossoverSignals, type AverageSettings, type LineCoverage } from './averages.ts';
 import { barsFor, DAY, INTERVAL_SECONDS, MINUTE, type Candle, type History, type Interval } from './market.ts';
 import { captureViewport, projectViewport, type Viewport } from './viewport.ts';
 import type { Anchor, Drawing } from './workspace.ts';
@@ -162,7 +162,7 @@ class DrawingLayer implements ISeriesPrimitive<Time> {
   };
 }
 
-export function createStudy(host: HTMLElement) {
+export function createStudy(host: HTMLElement, reportCoverage: (coverage: LineCoverage[]) => void) {
   const chart = createChart(host, {
     autoSize: true,
     layout: {
@@ -247,7 +247,9 @@ export function createStudy(host: HTMLElement) {
   }
 
   function setAverages(history: History | null, interval: Interval, settings: AverageSettings) {
-    const displayed = history ? calculateAverages(history, interval, settings) : AVERAGE_COLORS.map(() => []);
+    const study = history && currentBars.length ? calculateStudy(history, interval, settings) : null;
+    const displayed = study?.lines ?? AVERAGE_COLORS.map(() => []);
+    reportCoverage(study?.coverage ?? []);
     displayed.forEach((samples, index) => {
       averages[index].setData(samples.map(({ time, value }) => ({ time: time as UTCTimestamp, value })));
     });

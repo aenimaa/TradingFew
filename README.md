@@ -30,6 +30,12 @@ Choose **Rename layout…** from the layout list or use the pencil button. Press
 - **Layouts** save the selected symbol, each symbol’s chart timeframe and drawings, and indicator settings in the browser. Use **New layout** to start a blank workspace. **Export backup** saves the active layout as version 1 JSON. Back up each layout individually.
 - **Moving averages** default to 20, 50, 100, and 200 periods and use the mean of open, high, low, and close. Chart follows the active interval. Daily and Weekly use fixed intervals. Optional smoothing averages the most recent completed daily samples of each line. Crossover markers pair lines 1 and 2, and lines 3 and 4.
 
+### When a moving average is missing
+
+A dotted underline and **!** in the SMMA legend flag a line with fewer than two plotted values. Select the legend to see which lengths need more completed candles or daily samples. Hover over a length to inspect its counts. The first daily sample must be at or after the initial SMMA calculation. A weekend with no daily candles adds no samples. The app keeps the full smoothing period and never fills missing history with a forming bar.
+
+**Apply** recalculates from loaded data. For Chart mode on an intraday Binance chart, use **Refresh Binance** after increasing smoothing. Opening or refreshing checks whether earlier bars are needed and can request up to 16 intraday pages of 1,000 rows each. Very long periods may exceed that window. Daily or Weekly mode changes the calculation timeframe while leaving the chart interval alone. Twelve Data uses at most one page of 5,000 rows per interval and a separate quote request. [Binance candles](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/market#klinecandlestick-data) · [Twelve Data historical requests](https://support.twelvedata.com/en/articles/5656039-how-to-get-historical-prices)
+
 ### Keeping your place
 
 Pan back to study older candles. Refresh keeps the same historical window, manual price scale and drawing edits. When the latest candle is in view, new bars advance the chart. **Reset view** returns to the recent candles with automatic price scaling. If the provider drops older history, TradingFew shows the nearest available candles.
@@ -59,7 +65,9 @@ TradingFew checks the saved collection under a browser lock before writing. Relo
 | `BINANCE:BTCUSDT` | Binance Spot Bitcoin/USDT. The browser requests public candles, exchange time, and the latest returned trade directly from the market-data API. The quote shows its UTC timestamp. | [Market-data API](https://github.com/binance/binance-spot-api-docs/blob/master/faqs/market_data_only.md) · [Data terms](https://www.binance.com/en/about-legal/terms-market-data) |
 | `TWELVEDATA:XAUUSD` | Twelve Data’s aggregate Gold Spot / US Dollar series. The local server requests completed candles and a timestamped minute quote. The connector checks that the account response includes weekly candles back to January 2014. | [Instrument](https://twelvedata.com/markets/300755/commodity/xau-usd) · [2014 weekly history](https://twelvedata.com/markets/300755/commodity/xau-usd/historical-data?start_date=2014-01-01&end_date=2014-12-31&interval=1week) · [API](https://twelvedata.com/docs/market-data/time-series) · [Data terms](https://twelvedata.com/terms) |
 
-Provider prices stay in memory while the app runs. Layout backups contain workspace settings and drawings. The live chart’s Headlines panel is reserved for a future news feed.
+Gold uses the exchange time zone reported with the daily and weekly series. The connector requires every Monday opening date from January 6, 2014 through the latest week whose next exchange-local Monday has begun. This conservative calendar cutoff keeps developing weeks out of the indicator. A missing week, unknown time zone or unexpected weekly calendar blocks that snapshot. Account access, actual session boundaries and quote delay still need verification against a live entitled response. [Twelve Data time series](https://twelvedata.com/docs/market-data/time-series)
+
+Provider prices stay in memory while the app runs. Layout backups contain workspace settings and drawings. Live symbols show **Not connected** for headlines until a suitable news source is verified. Only the demo Bitcoin chart displays synthetic headlines.
 
 ## Packages and tools
 

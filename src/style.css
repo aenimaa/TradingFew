@@ -125,6 +125,11 @@ button:hover { background: #2b3334; }
 #legend { margin-left: auto; gap: 12px; }
 #legend span { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
 #legend span::before { content: ""; height: 2px; width: 12px; background: currentColor; }
+#legend[data-short="true"]::after { content: "!"; color: var(--accent); font-weight: 700; }
+#legend span[data-short] { text-decoration: underline dotted; text-underline-offset: 4px; }
+#average-history { border-left: 2px solid var(--accent); padding-left: 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+#average-history strong { color: var(--accent); }
+#average-history p { margin: 0 0 4px; }
 .chart { position: relative; min-height: 0; min-width: 0; }
 .chart[data-empty]::after {
   content: attr(data-empty);

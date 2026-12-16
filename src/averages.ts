@@ -10,6 +10,14 @@ export const MAX_LENGTH = 1000;
 export const MAX_SMOOTHING_DAYS = 365;
 export const AVERAGE_COLORS = ['#eac878', '#62d8bd', '#8ca9ff', '#e9a1d0'];
 export type Sample = { time: number; value: number };
+export type LineCoverage = {
+  interval: Interval;
+  availableBars: number;
+  requiredBars: number;
+  availableDays: number;
+  requiredDays: number;
+  points: number;
+};
 
 function smma(bars: Candle[], length: number): Sample[] {
   let total = 0;
@@ -51,16 +59,33 @@ function meanOfDays(samples: Sample[], days: number): Sample[] {
   return smoothed;
 }
 
-export function calculateAverages(history: History, interval: Interval, settings: AverageSettings) {
-  const calculationBars = barsFor(history, settings.mode === 'chart' ? interval : settings.mode);
+export function calculateStudy(history: History, interval: Interval, settings: AverageSettings) {
+  const basis = settings.mode === 'chart' ? interval : settings.mode;
   const chartBars = barsFor(history, interval);
-  return settings.lengths.map(length => {
+  const last = chartBars.at(-1);
+  const cutoff = last ? candleCloseTime(last) : -Infinity;
+  // Counts must describe what can actually appear on the last closed chart bar.
+  // A new daily close may still be ahead of the latest completed weekly candle.
+  const throughChart = (bar: Candle) => candleCloseTime(bar) <= cutoff;
+  const calculationBars = basis === interval ? chartBars : barsFor(history, basis).filter(throughChart);
+  const daily = settings.smoothingDays ? history.daily.filter(throughChart) : [];
+  const coverage: LineCoverage[] = [];
+  const lines = settings.lengths.map(length => {
     const base = smma(calculationBars, length);
-    const samples = settings.smoothingDays > 0
-      ? meanOfDays(sampleAtCloses(base, history.daily, candleCloseTime), settings.smoothingDays)
-      : base;
-    return sampleAtCloses(samples, chartBars, bar => bar.time);
+    const days = sampleAtCloses(base, daily, candleCloseTime);
+    const samples = settings.smoothingDays ? meanOfDays(days, settings.smoothingDays) : base;
+    const displayed = sampleAtCloses(samples, chartBars, bar => bar.time);
+    coverage.push({
+      interval: basis, availableBars: calculationBars.length, requiredBars: length,
+      availableDays: days.length, requiredDays: settings.smoothingDays, points: displayed.length,
+    });
+    return displayed;
   });
+  return { lines, coverage };
+}
+
+export function calculateAverages(history: History, interval: Interval, settings: AverageSettings) {
+  return calculateStudy(history, interval, settings).lines;
 }
 
 export function crossoverSignals(displayed: Sample[][]) {

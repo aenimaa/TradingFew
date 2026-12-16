@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateAverages } from '../src/averages.ts';
-import { completedKlines } from '../src/binance.ts';
+import { completedKlines, loadBinance } from '../src/binance.ts';
 import { aggregateThreeHours, BINANCE_BTC, DAY, WEEK } from '../src/market.ts';
 import { decodeWorkspace, defaultWorkspace, encodeWorkspace } from '../src/workspace.ts';
 
@@ -28,6 +28,36 @@ test('three-hour candles combine complete consecutive Binance hours on UTC bound
   assert.deepEqual(aggregateThreeHours(hours), [
     { time: day, closedAt: day + 3 * 3600, open: 100, high: 123, low: 99, close: 121 },
   ]);
+});
+
+test('one-minute smoothing requests only reachable extra history and stops on a short page', async () => {
+  const cutoff = day + DAY / 2;
+  const run = async (smoothingDays, mode = 'chart', size = 1000, lengths = [20, 50, 100, 200]) => {
+    let pages = 0;
+    const request = async url => {
+      if (url.pathname.endsWith('/time')) return Response.json({ serverTime: cutoff * 1000 });
+      if (url.pathname.endsWith('/trades')) return Response.json([{ price: '105', time: cutoff * 1000 }]);
+      assert.equal(url.searchParams.get('limit'), '1000');
+      const interval = url.searchParams.get('interval');
+      if (interval === '1w') return Response.json([kline(day - WEEK, WEEK)]);
+      if (interval === '1d') return Response.json(Array.from({ length: 40 }, (_, i) => kline(day - (40 - i) * DAY, DAY)));
+      assert.equal(interval, '1m');
+      const last = Math.floor(Number(url.searchParams.get('endTime')) / 60000) * 60;
+      assert.equal(last, cutoff - pages * size * 60);
+      pages++;
+      return Response.json(Array.from({ length: size }, (_, i) => kline(last - (size - i - 1) * 60, 60)));
+    };
+    const settings = { mode, lengths, smoothingDays };
+    const { history } = await loadBinance('1m', new AbortController().signal, settings, request);
+    return { pages, points: calculateAverages(history, '1m', settings).map(line => line.length) };
+  };
+  assert.equal((await run(5)).pages, 10);
+  assert.deepEqual(await run(10), { pages: 14, points: [721, 721, 721, 721] });
+  assert.equal((await run(10, 'D')).pages, 10);
+  assert.equal((await run(10, 'chart', 300)).pages, 1);
+  assert.deepEqual(await run(365), { pages: 10, points: [0, 0, 0, 0] });
+  assert.deepEqual(await run(11, 'chart', 1000, [20, 50, 200, 1000]),
+    { pages: 16, points: [721, 721, 721, 0] });
 });
 
 test('fixed weekly averages on real daily candles do not use values before their close', () => {
