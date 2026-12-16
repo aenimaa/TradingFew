@@ -26,6 +26,14 @@ TWELVE_DATA_API_KEY=your_key_here
 - **Layouts** save the selected symbol, each symbol’s chart timeframe and drawings, and indicator settings in the browser. Use **New layout** to start a blank workspace. **Export backup** saves the active layout as version 1 JSON. Back up each layout individually.
 - **Moving averages** default to 20, 50, 100, and 200 periods and use the mean of open, high, low, and close. Chart follows the active interval. Daily and Weekly use fixed intervals. Optional smoothing averages the most recent completed daily samples of each line. Crossover markers pair lines 1 and 2, and lines 3 and 4.
 
+### Keeping your place
+
+Pan back to study older candles. Refresh keeps the same historical window, manual price scale and drawing edits. When the latest candle is in view, new bars advance the chart. **Reset view** returns to the recent candles with automatic price scaling. If the provider drops older history, TradingFew shows the nearest available candles.
+
+Switching layouts, symbols or timeframes remembers the view, selected drawing, pending fields and unfinished placement for each chart in this tab. Changing a drawing elsewhere invalidates its older draft. Use **Save drawing** before reloading or closing the tab. Backups contain saved drawings only.
+
+Provider charts show the quote time separately from the last completed candle’s close, both in UTC. The watchlist marks failed refreshes and flags quotes at least 15 minutes old, including during market closures. Age is checked locally every 30 seconds. Refreshing prices remains manual while you stay on the same chart. After a failed request, previously loaded candles remain available in the tab.
+
 ## Protecting your layouts
 
 **Restore** validates a backup and defaults to **Open as new layout**. Choose **Replace active layout** only when you want to discard its previous contents. If you edit the layout while the file is being read, choose the file again. Each backup can contain up to 4,000,000 bytes. Browser storage for all layouts can fill up sooner.

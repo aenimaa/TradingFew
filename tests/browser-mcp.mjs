@@ -517,7 +517,9 @@ async function marketFeeds(page, { url }, activeBackup) {
   const check = (condition, label) => { if (!condition) throw new Error(label); };
   const day = 86_400_000;
   const monday = Date.UTC(2026, 11, 7);
-  const now = monday + 3 * day + 45_000;
+  let now = monday + 3 * day + 45_000;
+  let holdClock;
+  await page.clock.setFixedTime(new Date(now));
   let blocked = false;
   const requests = [];
   const goldRequests = [];
@@ -552,7 +554,10 @@ async function marketFeeds(page, { url }, activeBackup) {
     requests.push(request);
     const headers = { 'Access-Control-Allow-Origin': '*' };
     if (blocked) return route.fulfill({ status: 451, json: {}, headers });
-    if (endpoint === 'time') return route.fulfill({ json: { serverTime: now }, headers });
+    if (endpoint === 'time') {
+      if (holdClock) await holdClock;
+      return route.fulfill({ json: { serverTime: now }, headers });
+    }
     check(request.searchParams.get('symbol') === 'BTCUSDT', 'The public client requested a different pair.');
     if (endpoint === 'trades') return route.fulfill({ json: [{ price: '150.25', time: now - 1000 }], headers });
     const interval = request.searchParams.get('interval');
@@ -561,7 +566,7 @@ async function marketFeeds(page, { url }, activeBackup) {
       return route.fulfill({ status: 400, json: {}, headers });
     }
     const duration = interval === '1w' ? 7 * day : interval === '1d' ? day : day / 24;
-    const newest = interval === '1w' ? monday : monday + 3 * day;
+    const newest = interval === '1w' ? monday : Math.floor(now / day) * day;
     const rows = Array.from({ length: 240 }, (_, index) => {
       const start = newest - (239 - index) * duration;
       const price = (100 + index / 10).toFixed(2);
@@ -591,6 +596,116 @@ async function marketFeeds(page, { url }, activeBackup) {
   check(await page.locator('#news').getByRole('listitem').count() === 0, 'The Binance view showed synthetic headlines.');
   await placeLevel();
 
+  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const refresh = async (label = 'Last Binance trade') => {
+    await page.locator('#refresh-market').click();
+    await quoteStatus.filter({ hasText: label }).waitFor();
+    await settle();
+  };
+  const levelId = await page.locator('#object-list').inputValue();
+  const label = page.locator('#drawing-form [name=label]');
+  const prepare = async () => {
+    await page.locator('#object-list').selectOption(levelId);
+    await label.fill('Pending BTC label');
+    await page.locator('#drawing-form [name=width]').fill('4');
+  };
+  const checkDraft = async () => {
+    check(await page.locator('#object-list').inputValue() === levelId && await label.inputValue() === 'Pending BTC label'
+      && await page.locator('#drawing-form [name=width]').inputValue() === '4', 'Selection or unsaved drawing changes were lost.');
+  };
+  // Read the chart's actual time and price at a fixed pixel via a temporary level.
+  const measure = async () => {
+    await settle();
+    await placeLevel();
+    const drawings = (await activeBackup(page)).workspace.drawings['BINANCE:BTCUSDT'];
+    check(drawings.length === 2, 'The viewport probe could not place a level.');
+    await page.locator('#delete-drawing').click();
+    return drawings[1].anchors[0];
+  };
+  const move = async (x, y, dx, dy) => {
+    const box = await chart.boundingBox();
+    const left = box.x + box.width * x;
+    const top = box.y + box.height * y;
+    await page.mouse.move(left, top);
+    await page.mouse.down();
+    await page.mouse.move(left + dx * box.width, top + dy * box.height, { steps: 20 });
+    await page.mouse.up();
+    await settle();
+  };
+  const initial = await measure();
+  await move(.23, .6, .48, 0);
+  await move(.97, .35, 0, .25);
+  const prior = await measure();
+  check(prior.time < initial.time && prior.price !== initial.price, 'Pan or manual price scaling was ineffective.');
+  const verifyView = async context => {
+    await checkDraft();
+    const current = await measure();
+    check(current.time === prior.time && Math.abs(current.price - prior.price) < .02,
+      `${context} moved the view from ${JSON.stringify(prior)} to ${JSON.stringify(current)}`);
+    await prepare();
+  };
+  await prepare();
+  await refresh();
+  await verifyView('Unchanged refresh');
+  now += day;
+  await page.clock.setFixedTime(new Date(now));
+  await refresh();
+  await verifyView('Rolling history');
+  check((await page.locator('#bar-close').textContent()).includes('2026-12-11 00:00 UTC'), 'Wrong completed candle time.');
+  check((await page.locator('#quote-time').textContent()).includes('00:00:44 UTC'), 'Quote time was confused with candle time.');
+  blocked = true;
+  await refresh('Refresh failed');
+  await verifyView('Failed refresh');
+  await btn('XAUUSD').click();
+  check(await timeframe('1W').getAttribute('aria-pressed') === 'true', 'Expected weekly gold.');
+  check((await btn('BINANCE:BTCUSDT').innerText()).includes('Refresh failed'), 'Inactive quote lost its failure warning.');
+  blocked = false;
+  await btn('BINANCE:BTCUSDT').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  await verifyView('Return from weekly gold');
+  await timeframe('1W').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  await timeframe('1D').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  await verifyView('Return from 1W');
+  const layoutId = await page.locator('#saved-layouts').inputValue();
+  await page.locator('#new-layout').click();
+  await btn('BINANCE:BTCUSDT').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  check(await page.locator('#drawing-count').textContent() === '0', 'The second layout inherited BTC drawings.');
+  await page.locator('#saved-layouts').selectOption(layoutId);
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  await verifyView('Return from another layout');
+  await page.locator('[data-tool=zone]').click();
+  const area = await chart.boundingBox();
+  await page.mouse.click(area.x + area.width * .35, area.y + area.height * .38);
+  await refresh();
+  await btn('XAUUSD').click();
+  await btn('BINANCE:BTCUSDT').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
+  check((await page.locator('#drawing-guide').textContent()).includes('anchor 2 of 2'), 'In-progress zone was lost.');
+  await page.keyboard.press('Escape');
+  await page.locator('#reset-view').click();
+  const recent = await measure();
+  check(recent.time > prior.time && recent.price === initial.price, 'Reset failed to return to the latest auto-scaled view.');
+  now += day;
+  await page.clock.setFixedTime(new Date(now + 16 * 60_000));
+  await refresh();
+  check((await measure()).time === recent.time + day / 1000, 'Latest view did not follow the new candle.');
+  let release;
+  holdClock = new Promise(resolve => { release = resolve; });
+  const started = page.waitForRequest('**/api/v3/time');
+  await page.locator('#refresh-market').click();
+  await started;
+  await btn('XAUUSD').click();
+  release();
+  holdClock = null;
+  await settle();
+  check(await page.locator('#market-symbol').textContent() === 'XAUUSD' && await quoteStatus.textContent() === 'Synthetic close',
+    'Late Binance response replaced gold.');
+  check((await btn('BINANCE:BTCUSDT').innerText()).includes('Old quote'), 'An aged inactive quote was unmarked.');
+  await btn('BINANCE:BTCUSDT').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
   const oldRequestCount = requests.length;
   await timeframe('3h').click();
   await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
@@ -601,7 +716,13 @@ async function marketFeeds(page, { url }, activeBackup) {
   check(saved.workspace.intervals['BINANCE:BTCUSDT'] === '3h', 'The Binance timeframe did not persist.');
   check(!JSON.stringify(saved).includes('150.25'), 'Provider prices were written into the layout.');
 
+  await timeframe('1D').click();
+  await quoteStatus.filter({ hasText: 'Last Binance trade' }).waitFor();
   blocked = true;
+  await timeframe('3h').click();
+  await quoteStatus.filter({ hasText: 'Refresh failed' }).waitFor();
+  check((await page.locator('#bar-close').textContent()).includes('Candle closed'), 'Failed return discarded cached intraday history.');
+  await measure();
   await page.getByRole('button', { name: 'Refresh Binance' }).click();
   await page.getByRole('status').filter({ hasText: 'HTTP 451' }).waitFor();
   check((await quoteStatus.textContent()).includes('Refresh failed'), 'The last successful price was not marked as stale.');
@@ -635,7 +756,7 @@ async function marketFeeds(page, { url }, activeBackup) {
   check(await page.locator('#last-price').textContent() === '—', 'A missing gold key showed a saved or fake price.');
   check(unexpected.length === 0, unexpected.join('\n'));
   check(runtimeErrors.length === 0, runtimeErrors.join('\n'));
-  return 'Binance and Twelve Data passed mocked checks for quote timestamps, timeframes, drawing isolation, and unavailable feeds.';
+  return { feeds: 'Mocked quote age, late responses, drafts, view restoration and latest-bar following passed.', initial, prior, recent };
 }
 
 try {
@@ -647,6 +768,8 @@ try {
   const runScenario = (scenario, settings) => call(run.name, {
     code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)}, ${activeBackup.toString()})`,
   });
+  console.log(await runScenario(marketFeeds, { url }));
+  await call('browser_close');
   const originalFile = join(output, 'damaged-original.json');
   const pendingFile = join(output, 'pending-layout.json');
   const damaged = await runScenario(saveSafety, { url, originalFile, pendingFile });
@@ -665,8 +788,6 @@ try {
     await call('browser_close');
   }
   console.log(await runScenario(pilot, { url, screenshot: join(output, 'pilot.png') }));
-  await call('browser_close');
-  console.log(await runScenario(marketFeeds, { url }));
   await call('browser_close');
 } finally {
   server.stdin.end();

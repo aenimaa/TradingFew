@@ -101,6 +101,8 @@ h1 { margin: .32rem 0 0; font-size: clamp(1.24rem, 2.2vw, 1.85rem); font-weight:
 .watchlist button small { color: var(--muted); }
 .watchlist button small[data-direction="up"] { color: var(--up); }
 .watchlist button small[data-direction="down"] { color: var(--down); }
+.watchlist .quote-age { font-size: .68rem; }
+.watchlist .quote-age[data-warning="true"] { color: var(--accent); }
 .news-source, .news li div, .news > p { font-size: .72rem; color: var(--muted); }
 .news ul { list-style: none; margin: 0; padding: 0; }
 .news p { margin: 0; line-height: 1.36; }

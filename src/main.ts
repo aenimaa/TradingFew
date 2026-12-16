@@ -1,10 +1,11 @@
 import './style.css';
 import { createStudy } from './chart.ts';
+import type { Viewport } from './viewport.ts';
 import { createLayoutControls } from './layout-controls.ts';
 import { loadBinance } from './binance.ts';
 import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
 import {
-  BINANCE_BTC, DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, TWELVE_GOLD, isInterval, isLiveMarket,
+  BINANCE_BTC, DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, TWELVE_GOLD, barsFor, candleCloseTime, isInterval, isLiveMarket,
   type Interval, type LiveMarket, type Market, type MarketSnapshot,
 } from './market.ts';
 import {
@@ -26,7 +27,7 @@ const status = byId<HTMLParagraphElement>('status');
 const tools = document.querySelectorAll<HTMLButtonElement>('[data-tool]');
 const intervalButtons = document.querySelectorAll<HTMLButtonElement>('[data-interval]');
 const currency = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const watchEntries = new Map<Market, { button: HTMLButtonElement; price: HTMLElement; change: HTMLElement }>();
+const watchEntries = new Map<Market, { button: HTMLButtonElement; price: HTMLElement; change: HTMLElement; age: HTMLElement }>();
 const refreshButton = byId<HTMLButtonElement>('refresh-market');
 const onLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const liveLabels = {
@@ -41,6 +42,13 @@ let drag: { pointerId: number; index: number; drawing: Drawing } | null = null;
 const liveData: Partial<Record<LiveMarket, MarketSnapshot>> = {};
 const liveErrors: Partial<Record<LiveMarket, string>> = {};
 let marketRequest: AbortController | null = null;
+const sessions = new Map<string, {
+  viewport?: Viewport; drawing?: Drawing; fields?: FormData;
+  tool: DrawingType | 'select'; draft: Anchor[];
+}>();
+let openKey = '';
+let displayedDrawing: Drawing | undefined;
+const clippedView = 'The previous view extends beyond available history. Showing the nearest candles.';
 
 function message(content: string, error = false) {
   status.textContent = content;
@@ -92,6 +100,7 @@ function quote(market: Market) {
     change: change === null ? '' : `${change >= 0 ? '+' : ''}${change.toFixed(2)}%`,
     direction: change === null ? '' : change >= 0 ? 'up' : 'down',
     time: new Date(displayed.timeMs).toISOString(),
+    old: live && Date.now() - displayed.timeMs >= 15 * 60_000,
   };
 }
 
@@ -105,7 +114,9 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   const source = document.createElement('small');
   symbol.textContent = market;
   source.textContent = MARKETS[market].source;
-  identity.append(symbol, source);
+  const age = document.createElement('small');
+  age.className = 'quote-age';
+  identity.append(symbol, source, age);
   const values = document.createElement('span');
   values.className = 'market-entry';
   const price = document.createElement('span');
@@ -116,11 +127,10 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   button.addEventListener('click', () => {
     const active = workspace();
     if (market === active.market || !persist({ ...active, market }, `Opened ${market}.`)) return;
-    resetDrawingInteraction();
     openMarket();
   });
   watchlist.append(button);
-  watchEntries.set(market, { button, price, change });
+  watchEntries.set(market, { button, price, change, age });
 }
 
 function renderNews(market: Market) {
@@ -168,11 +178,19 @@ function renderQuotes(market: Market) {
     if (!onLocalhost) quoteStatus.textContent = `${labels.provider} is available in the local pilot`;
     else if (marketRequest) quoteStatus.textContent = `Fetching from ${labels.provider}`;
     else if (liveErrors[market]) quoteStatus.textContent = current ? `Refresh failed · ${labels.quote.toLowerCase()}` : `${labels.provider} unavailable`;
-    else quoteStatus.textContent = labels.quote;
+    else quoteStatus.textContent = labels.quote + (current?.old ? ' · Old quote' : '');
     refreshButton.textContent = `Refresh ${labels.provider}`;
   }
   refreshButton.hidden = !real || !onLocalhost;
   refreshButton.disabled = marketRequest !== null;
+
+  const closed = byId('bar-close');
+  const history = historyFor(market);
+  const interval = workspace().intervals[market];
+  const bar = real && history ? barsFor(history, interval).at(-1) : undefined;
+  closed.hidden = !bar;
+  closed.textContent = bar
+    ? `Candle closed ${new Date(candleCloseTime(bar) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
 
   for (const [symbol, entry] of watchEntries) {
     const item = quote(symbol);
@@ -180,6 +198,13 @@ function renderQuotes(market: Market) {
     entry.price.textContent = item?.price ?? '—';
     entry.change.textContent = item?.change ?? '';
     entry.change.dataset.direction = item?.direction ?? '';
+    const failed = isLiveMarket(symbol) && liveErrors[symbol];
+    const warning = failed ? (item ? 'Refresh failed' : 'Unavailable') : item?.old ? 'Old quote' : '';
+    const stamp = item && isLiveMarket(symbol) ? item.time.slice(11, 16) + ' UTC' : '';
+    entry.age.hidden = !stamp && !warning;
+    entry.age.textContent = [warning, stamp].filter(Boolean).join(' · ');
+    entry.age.title = item?.time ?? '';
+    entry.age.dataset.warning = String(!!warning);
   }
 }
 
@@ -195,9 +220,9 @@ function renderMarket() {
   for (const button of intervalButtons) {
     button.setAttribute('aria-pressed', String(button.dataset.interval === intervals[market]));
   }
-  view.draw(drawings(), selected);
-  view.setMarket(historyFor(market), intervals[market], averages);
-  renderDrawings();
+  const clipped = view.setMarket(historyFor(market), intervals[market], averages, sessions.get(openKey)?.viewport);
+  if (clipped) message(clippedView);
+  restoreEditor();
   renderNews(market);
 }
 
@@ -224,13 +249,20 @@ async function refreshMarket() {
   if (!isLiveMarket(market) || !onLocalhost || marketRequest) return;
   const request = new AbortController();
   marketRequest = request;
-  delete liveErrors[market];
   renderQuotes(market);
   try {
     const snapshot = await loadMarket(market, intervals[market], request.signal);
     if (marketRequest !== request) return;
-    liveData[market] = snapshot;
-    message(`${MARKETS[market].source} updated. The chart uses completed candles.`);
+    const clipped = view.refresh(snapshot.history, intervals[market], workspace().averages, sessions.get(openKey)?.viewport);
+    // Keep previously visited intraday charts available during a slow or
+    // failed return request. Each provider has its own in-memory series.
+    const previous = liveData[market]?.history.intraday;
+    liveData[market] = {
+      ...snapshot,
+      history: { ...snapshot.history, intraday: { ...previous, ...snapshot.history.intraday } },
+    };
+    delete liveErrors[market];
+    message(clipped ? clippedView : `${MARKETS[market].source} updated. The chart uses completed candles.`);
   } catch (error) {
     if (marketRequest !== request) return;
     request.abort();
@@ -239,7 +271,7 @@ async function refreshMarket() {
   } finally {
     if (marketRequest === request) {
       marketRequest = null;
-      renderMarket();
+      renderQuotes(market);
     }
   }
 }
@@ -247,11 +279,23 @@ async function refreshMarket() {
 function openMarket() {
   marketRequest?.abort();
   marketRequest = null;
-  if (isLiveMarket(workspace().market)) void refreshMarket();
+  const { market, intervals } = workspace();
+  const key = JSON.stringify([layouts.catalog.activeId, market, intervals[market]]);
+  if (openKey) {
+    sessions.set(openKey, {
+      viewport: view.snapshot() ?? sessions.get(openKey)?.viewport,
+      drawing: displayedDrawing, fields: displayedDrawing ? new FormData(drawingForm) : undefined,
+      tool, draft,
+    });
+  }
+  openKey = key;
   renderMarket();
+  if (isLiveMarket(market)) void refreshMarket();
 }
 
 refreshButton.addEventListener('click', () => void refreshMarket());
+// Age cached quotes locally without spending provider requests in the background.
+window.setInterval(() => renderQuotes(workspace().market), 30_000);
 
 function renderAverageSettings() {
   const { lengths, mode, smoothingDays } = workspace().averages;
@@ -262,10 +306,21 @@ function renderAverageSettings() {
   (averageForm.elements.namedItem('smoothingDays') as HTMLInputElement).value = String(smoothingDays);
 }
 
-function resetDrawingInteraction() {
-  selected = null;
+function restoreEditor() {
+  const previous = sessions.get(openKey);
+  const drawing = previous?.drawing;
+  selected = drawing && drawings().includes(drawing) ? drawing.id : null;
   drag = null;
-  setTool('select');
+  tool = previous?.tool ?? 'select';
+  draft = previous?.draft ?? [];
+  renderTool();
+  renderDrawings();
+  if (selected && previous?.fields) {
+    for (const [name, value] of previous.fields) {
+      const field = drawingForm.elements.namedItem(name);
+      if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) field.value = String(value);
+    }
+  }
 }
 
 function setTool(next: typeof tool) {
@@ -318,6 +373,7 @@ function renderDrawings() {
   objectList.value = selected ?? '';
   objectList.disabled = all.length === 0;
   const drawing = selectedDrawing();
+  displayedDrawing = drawing;
   drawingForm.hidden = !drawing;
   if (drawing) {
     (drawingForm.elements.namedItem('label') as HTMLInputElement).value = drawing.label;
@@ -364,7 +420,6 @@ for (const button of intervalButtons) {
     const { market, intervals } = active;
     if (interval === intervals[market]) return;
     if (persist({ ...active, intervals: { ...intervals, [market]: interval } }, 'Chart timeframe saved.')) {
-      resetDrawingInteraction();
       openMarket();
     }
   });
@@ -531,9 +586,16 @@ function renderLayoutMenu() {
   layoutName.value = workspace().name;
 }
 
-function renderWorkspace() {
+function renderWorkspace(replaced = false) {
+  // An explicit backup replacement reuses the layout ID. Do not bring back
+  // an old placement or price scale on the imported chart.
+  if (replaced) {
+    openKey = '';
+    for (const key of sessions.keys()) {
+      if (JSON.parse(key)[0] === layouts.catalog.activeId) sessions.delete(key);
+    }
+  }
   renderLayoutMenu();
-  resetDrawingInteraction();
   renderAverageSettings();
   openMarket();
 }

@@ -4,7 +4,8 @@ import {
   type SeriesMarker, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
 import { AVERAGE_COLORS, calculateAverages, crossoverSignals, type AverageSettings } from './averages.ts';
-import { barsFor, DAY, INTERVAL_SECONDS, MINUTE, type History, type Interval } from './market.ts';
+import { barsFor, DAY, INTERVAL_SECONDS, MINUTE, type Candle, type History, type Interval } from './market.ts';
+import { captureViewport, projectViewport, type Viewport } from './viewport.ts';
 import type { Anchor, Drawing } from './workspace.ts';
 
 type Point = { x: number; y: number };
@@ -188,6 +189,10 @@ export function createStudy(host: HTMLElement) {
   let times: number[] = [];
   let period = DAY;
   const scale = chart.timeScale();
+  const prices = chart.priceScale('right');
+  let currentBars: Candle[] = [];
+  let pending: Viewport | undefined;
+  let frame = 0;
 
   function logicalAt(time: number) {
     let start = 0;
@@ -218,10 +223,27 @@ export function createStudy(host: HTMLElement) {
   }, () => scale.width());
   candles.attachPrimitive(overlay);
 
+  function snapshot() {
+    if (pending) return pending;
+    const range = scale.getVisibleLogicalRange();
+    if (!range || !times.length) return undefined;
+    return captureViewport(times, range, prices.options().autoScale ? null : prices.getVisibleRange());
+  }
+
+  function position(range: { from: number; to: number }, manual: Viewport['prices']) {
+    if (manual) prices.setVisibleRange(manual);
+    else prices.setAutoScale(true);
+    scale.setVisibleLogicalRange(range);
+    // The chart applies the range on its next frame. A cached market can
+    // refresh before then, while the scale still reports the outgoing view.
+    pending = captureViewport(times, range, manual);
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => { pending = undefined; });
+  }
+
   function resetView() {
     if (!times.length) return;
-    chart.priceScale('right').applyOptions({ autoScale: true });
-    scale.setVisibleLogicalRange({ from: Math.max(0, times.length - 105), to: times.length + 5 });
+    position({ from: Math.max(0, times.length - 105), to: times.length + 5 }, null);
   }
 
   function setAverages(history: History | null, interval: Interval, settings: AverageSettings) {
@@ -242,9 +264,12 @@ export function createStudy(host: HTMLElement) {
 
   return {
     resetView,
+    snapshot,
     setAverages,
-    setMarket(history: History | null, interval: Interval, settings: AverageSettings) {
+    setMarket(history: History | null, interval: Interval, settings: AverageSettings, saved?: Viewport) {
       const bars = history ? barsFor(history, interval) : [];
+      pending = undefined;
+      currentBars = bars;
       times = bars.map(bar => bar.time);
       period = INTERVAL_SECONDS[interval];
       scale.applyOptions({ timeVisible: period < DAY, secondsVisible: false });
@@ -252,7 +277,28 @@ export function createStudy(host: HTMLElement) {
       for (const average of averages) average.setData([]);
       candles.setData(bars.map(bar => ({ ...bar, time: bar.time as UTCTimestamp })));
       setAverages(history, interval, settings);
-      resetView();
+      if (!times.length) return false;
+      if (!saved) {
+        resetView();
+        return false;
+      }
+      const { range, clipped } = projectViewport(times, saved);
+      position(range, clipped ? null : saved.prices);
+      return clipped;
+    },
+    refresh(history: History, interval: Interval, settings: AverageSettings, fallback?: Viewport) {
+      const bars = barsFor(history, interval);
+      const unchanged = bars.length === currentBars.length && bars.every((bar, i) => {
+        const old = currentBars[i];
+        return bar.time === old.time && bar.open === old.open && bar.close === old.close
+          && bar.high === old.high && bar.low === old.low;
+      });
+      if (unchanged) {
+        // Daily/weekly inputs may have changed independently of the visible bars.
+        setAverages(history, interval, settings);
+        return false;
+      }
+      return this.setMarket(history, interval, settings, snapshot() ?? fallback);
     },
     draw(drawings: Drawing[], selected: string | null, preview: Drawing | null = null) {
       overlay.drawings = drawings;

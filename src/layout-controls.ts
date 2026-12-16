@@ -24,7 +24,7 @@ function browserLock() {
   }
 }
 
-export function createLayoutControls(renderWorkspace: () => void, message: (text: string, error?: boolean) => void) {
+export function createLayoutControls(renderWorkspace: (replaced?: boolean) => void, message: (text: string, error?: boolean) => void) {
   const store = new LayoutStore(() => localStorage, browserLock());
   const workspace = () => activeWorkspace(store.catalog);
   let saveNumber = 0;
@@ -136,9 +136,10 @@ export function createLayoutControls(renderWorkspace: () => void, message: (text
       dialog.returnValue = 'cancel';
       dialog.addEventListener('close', () => {
         if (dialog.returnValue === 'cancel' || !stillCurrent()) return;
-        const next = dialog.returnValue === 'replace'
+        const replace = dialog.returnValue === 'replace';
+        const next = replace
           ? updateActiveLayout(target, restored) : appendLayout(target, crypto.randomUUID(), restored);
-        if (persistCatalog(next, 'Workspace backup restored.')) renderWorkspace();
+        if (persistCatalog(next, 'Workspace backup restored.')) renderWorkspace(replace);
       }, { once: true });
       dialog.showModal();
     } catch (error) {
