@@ -81,6 +81,7 @@ async function createAndExport(page, { url, count, backup, screenshot }, activeB
   await page.goto(url);
   await charts.locator('canvas').first().waitFor();
   check(await countText() === '0', 'The creation profile must start empty.');
+  await page.locator('#rename-layout').click();
   await page.getByRole('textbox', { name: 'Layout' }).fill(`Recovery ${count}`);
   await page.getByRole('textbox', { name: 'Layout' }).press('Tab');
 
@@ -512,6 +513,110 @@ async function saveSafety(page, { url, originalFile, pendingFile }, activeBackup
   return { damaged };
 }
 
+async function desktop(page, { url, output }) {
+  page.setDefaultTimeout(6000);
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const size = async (width, height) => {
+    await page.setViewportSize({ width, height });
+    await settle();
+  };
+  const inspect = async () => page.evaluate(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const chart = rect('#chart');
+    const save = rect('#drawing-form [type=submit]');
+    const side = rect('.inspector');
+    const overflow = ['body', '.workspace', '.study', '.topbar', '.inspector', '.statusbar'].filter(selector => {
+      const node = document.querySelector(selector);
+      return node.scrollWidth > node.clientWidth + 1;
+    });
+    return {
+      width: innerWidth, height: innerHeight, overflow,
+      share: +(100 * chart.width * chart.height / innerWidth / innerHeight).toFixed(1),
+      accessible: save.bottom <= side.bottom && save.bottom <= innerHeight && save.top >= side.top
+        && save.right <= innerWidth && rect('#status').bottom <= innerHeight && rect('#status').top >= chart.bottom - 1,
+    };
+  });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/twelve-data/xauusd?*', route => route.fulfill({
+    status: 503, json: { error: 'Twelve Data is unavailable. Check your commodity data permissions and refresh the chart.' },
+  }));
+  await page.goto(url);
+  await size(1920, 1000);
+  const chart = page.locator('#chart');
+  const menu = page.locator('#saved-layouts');
+  const name = page.locator('#layout-name');
+  await menu.selectOption({ label: 'Rename layout…' });
+  await name.fill('Short-term');
+  await name.press('Enter');
+  check(await menu.evaluate(el => el === document.activeElement && el.selectedOptions[0].text === 'Short-term'), 'Rename or focus failed.');
+  await page.locator('#rename-layout').click();
+  await name.fill('Canceled');
+  await name.press('Escape');
+  check(await menu.evaluate(el => el.selectedOptions[0].text === 'Short-term'), 'Escape saved a canceled rename.');
+  const point = async (x, y) => {
+    const box = await chart.boundingBox();
+    await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+  };
+  await page.locator('[data-tool=channel]').click();
+  await point(.22, .61);
+  await page.locator('#cancel-placement').click();
+  check(await page.locator('#drawing-count').textContent() === '0', 'Canceled channel created a drawing.');
+  const box = await chart.boundingBox();
+  await page.mouse.move(box.x + box.width * .86, box.y + box.height * .5);
+  for (let i = 0; i < 13; i++) { await page.mouse.wheel(0, 100); await settle(); }
+  for (const [label, x, y, color] of [['Prior range', .13, .57, '#77dec3'], ['Daily resistance', .39, .18, '#eac878']]) {
+    await page.locator('[data-tool=zone]').click();
+    await point(x, y);
+    await point(.87, y + .04);
+    await page.locator('#drawing-form [name=label]').fill(label);
+    await page.locator('#drawing-form [name=color]').fill(color);
+    await page.locator('#drawing-form [name=width]').fill('1');
+    await page.locator('#drawing-form [type=submit]').click();
+  }
+  await page.mouse.move(1, 1);
+  const sizes = [];
+  for (const [w, h] of [[1920, 1000], [1440, 950], [1366, 768], [1093, 614], [390, 844], [320, 640]]) {
+    await size(w, h);
+    const result = await inspect();
+    sizes.push(result);
+    check(!result.overflow.length, JSON.stringify(result));
+    if (w >= 1366) check(result.share > 60 && result.accessible, JSON.stringify(result));
+    if (w === 1093) check(result.accessible, 'Save fell below the 125% equivalent viewport.');
+    if ([1920, 1366, 390].includes(w)) await page.screenshot({ path: output + '/workspace-' + w + '.png' });
+  }
+  await size(1366, 768);
+  await page.locator('#toggle-panel').click();
+  check(await page.locator('#inspector').isHidden(), 'Inspector did not collapse.');
+  await page.locator('#legend').press('Enter');
+  const length = page.locator('[name=length0]');
+  check(await length.evaluate(el => document.activeElement === el), 'Legend failed to open and focus settings.');
+  await length.fill('1000');
+  await page.locator('[name=mode]').selectOption('W');
+  await page.locator('[name=smoothingDays]').fill('365');
+  await page.locator('#averages-form [type=submit]').click();
+  const legend = await page.locator('#legend').innerText();
+  check(legend.includes('Weekly') && legend.includes('365d') && legend.includes('1000'), 'Legend retained old settings.');
+  await page.locator('[data-tool=channel]').click();
+  await point(.2, .75);
+  await point(.7, .35);
+  await point(.75, .6);
+  await page.locator('[name=price2]').fill('62500');
+  await page.locator('#drawing-form [type=submit]').click();
+  await page.locator('[data-market="TWELVEDATA:XAUUSD"]').click();
+  await page.locator('#status').filter({ hasText: 'commodity data' }).waitFor();
+  check((await chart.getAttribute('data-empty'))?.includes('XAUUSD'), 'Missing empty chart warning.');
+  for (const [w, h] of [[1366, 768], [1093, 614], [390, 844]]) {
+    await size(w, h);
+    const result = await inspect();
+    check(!result.overflow.length, JSON.stringify(result));
+    if (w === 1366) await page.screenshot({ path: output + '/workspace-provider.png' });
+  }
+  check(!errors.length, errors.join('\n'));
+  return sizes;
+}
+
 async function marketFeeds(page, { url }, activeBackup) {
   page.setDefaultTimeout(8000);
   const check = (condition, label) => { if (!condition) throw new Error(label); };
@@ -768,6 +873,8 @@ try {
   const runScenario = (scenario, settings) => call(run.name, {
     code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)}, ${activeBackup.toString()})`,
   });
+  console.log(await runScenario(desktop, { url, output }));
+  await call('browser_close');
   console.log(await runScenario(marketFeeds, { url }));
   await call('browser_close');
   const originalFile = join(output, 'damaged-original.json');

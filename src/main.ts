@@ -3,7 +3,7 @@ import { createStudy } from './chart.ts';
 import type { Viewport } from './viewport.ts';
 import { createLayoutControls } from './layout-controls.ts';
 import { loadBinance } from './binance.ts';
-import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
+import { AVERAGE_COLORS, MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
 import {
   BINANCE_BTC, DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, TWELVE_GOLD, barsFor, candleCloseTime, isInterval, isLiveMarket,
   type Interval, type LiveMarket, type Market, type MarketSnapshot,
@@ -112,7 +112,8 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   const identity = document.createElement('span');
   const symbol = document.createElement('strong');
   const source = document.createElement('small');
-  symbol.textContent = market;
+  symbol.textContent = market.split(':').at(-1)!;
+  symbol.title = market;
   source.textContent = MARKETS[market].source;
   const age = document.createElement('small');
   age.className = 'quote-age';
@@ -188,6 +189,9 @@ function renderQuotes(market: Market) {
   const history = historyFor(market);
   const interval = workspace().intervals[market];
   const bar = real && history ? barsFor(history, interval).at(-1) : undefined;
+  // Hide the previous market's axis while the selected interval has no data.
+  if (real && !bar) chartHost.dataset.empty = marketRequest ? 'Loading candles…' : `No candles available for ${market}`;
+  else delete chartHost.dataset.empty;
   closed.hidden = !bar;
   closed.textContent = bar
     ? `Candle closed ${new Date(candleCloseTime(bar) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
@@ -211,7 +215,8 @@ function renderQuotes(market: Market) {
 function renderMarket() {
   const { market, intervals, averages } = workspace();
   const real = isLiveMarket(market);
-  byId('market-symbol').textContent = market;
+  byId('market-symbol').textContent = market.split(':').at(-1)!;
+  byId('market-symbol').title = market;
   byId('market-name').textContent = MARKETS[market].name;
   const source = byId('market-source');
   source.textContent = real ? MARKETS[market].source : 'Synthetic data';
@@ -297,7 +302,35 @@ refreshButton.addEventListener('click', () => void refreshMarket());
 // Age cached quotes locally without spending provider requests in the background.
 window.setInterval(() => renderQuotes(workspace().market), 30_000);
 
+const inspector = byId('inspector');
+const togglePanel = byId('toggle-panel');
+function showPanel(visible: boolean) {
+  inspector.hidden = !visible;
+  togglePanel.setAttribute('aria-expanded', String(visible));
+}
+togglePanel.addEventListener('click', () => showPanel(inspector.hidden));
+
+const legend = byId('legend');
+legend.addEventListener('click', () => {
+  showPanel(true);
+  averageForm.scrollIntoView({ block: 'nearest' });
+  averageForm.querySelector('input')?.focus({ preventScroll: true });
+});
+
+function renderLegend() {
+  const { lengths, mode, smoothingDays } = workspace().averages;
+  const basis = { chart: 'Chart', D: 'Daily', W: 'Weekly' }[mode];
+  legend.replaceChildren(`SMMA · ${basis}${smoothingDays ? ' + ' + smoothingDays + 'd' : ''}`);
+  lengths.forEach((value, i) => {
+    const item = document.createElement('span');
+    item.style.color = AVERAGE_COLORS[i];
+    item.textContent = String(value);
+    legend.append(item);
+  });
+}
+
 function renderAverageSettings() {
+  renderLegend();
   const { lengths, mode, smoothingDays } = workspace().averages;
   lengths.forEach((value, index) => {
     (averageForm.elements.namedItem(`length${index}`) as HTMLInputElement).value = String(value);
@@ -332,6 +365,7 @@ function setTool(next: typeof tool) {
 function renderTool() {
   for (const button of tools) button.setAttribute('aria-pressed', String(button.dataset.tool === tool));
   chartHost.dataset.armed = String(tool !== 'select');
+  document.querySelector<HTMLElement>('.placement')!.hidden = tool === 'select';
   byId('drawing-guide').textContent = tool === 'select'
     ? 'Select a drawing to edit its anchors.'
     : `${DRAWING_TYPES[tool].label} · Place anchor ${draft.length + 1} of ${DRAWING_TYPES[tool].points}`;
@@ -385,8 +419,25 @@ function renderDrawings() {
   view.draw(all, selected);
 }
 
-layoutName.addEventListener('change', () => {
+function renameLayout() {
+  savedLayouts.hidden = true;
+  layoutName.hidden = false;
+  layoutName.select();
+}
+byId('rename-layout').addEventListener('click', renameLayout);
+layoutName.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' && event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Escape') layoutName.value = workspace().name;
+  layoutName.blur();
+  savedLayouts.focus();
+});
+layoutName.addEventListener('blur', () => {
+  layoutName.hidden = true;
+  savedLayouts.hidden = false;
   const name = layoutName.value.trim();
+  if (name === workspace().name) return;
   if (name.length === 0 || !persist({ ...workspace(), name }, 'Layout name saved.')) {
     layoutName.value = workspace().name;
     if (name.length === 0) message('Enter a layout name before saving.', true);
@@ -397,6 +448,11 @@ layoutName.addEventListener('change', () => {
 
 savedLayouts.addEventListener('change', () => {
   const { catalog } = layouts;
+  if (savedLayouts.selectedOptions[0]?.dataset.action === 'rename') {
+    savedLayouts.value = catalog.activeId;
+    renameLayout();
+    return;
+  }
   const activeId = savedLayouts.value;
   if (!Object.hasOwn(catalog.layouts, activeId)) return;
   if (persistCatalog({ ...catalog, activeId }, `Opened layout ${catalog.layouts[activeId].name}.`)) {
@@ -409,7 +465,7 @@ savedLayouts.addEventListener('change', () => {
 byId('new-layout').addEventListener('click', () => {
   if (!persistCatalog(addLayout(layouts.catalog, crypto.randomUUID()), 'Created a new layout.')) return;
   renderWorkspace();
-  layoutName.select();
+  renameLayout();
 });
 
 for (const button of intervalButtons) {
@@ -446,6 +502,7 @@ averageForm.addEventListener('submit', event => {
   const averages: AverageSettings = { lengths, smoothingDays, mode: String(data.get('mode')) as AverageMode };
   const active = workspace();
   if (persist({ ...active, averages }, 'Moving-average settings saved.')) {
+    renderLegend();
     view.setAverages(historyFor(active.market), active.intervals[active.market], averages);
   } else {
     renderAverageSettings();
@@ -571,10 +628,13 @@ chartHost.addEventListener('pointerup', finishDrag);
 chartHost.addEventListener('pointercancel', finishDrag);
 chartHost.addEventListener('lostpointercapture', finishDrag);
 
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || tool === 'select') return;
+function cancelPlacement() {
   setTool('select');
   message('Drawing placement canceled.');
+}
+byId('cancel-placement').addEventListener('click', cancelPlacement);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && tool !== 'select' && !document.querySelector('dialog[open]')) cancelPlacement();
 });
 
 byId('reset-view').addEventListener('click', view.resetView);
@@ -582,6 +642,9 @@ byId('reset-view').addEventListener('click', view.resetView);
 function renderLayoutMenu() {
   const { catalog } = layouts;
   savedLayouts.replaceChildren(...Object.entries(catalog.layouts).map(([id, layout]) => new Option(layout.name, id)));
+  const rename = new Option('Rename layout…', '');
+  rename.dataset.action = 'rename';
+  savedLayouts.add(rename);
   savedLayouts.value = catalog.activeId;
   layoutName.value = workspace().name;
 }

@@ -21,6 +21,10 @@ TWELVE_DATA_API_KEY=your_key_here
 
 ## Charts and layouts
 
+The chart fills the space beside a separately scrolling panel. Use the top-right button to hide or reopen that panel. On narrow screens the panel sits below the chart. The bottom bar shows save feedback and drawing placement progress. Press **Esc** or choose **Cancel** to stop placing a drawing.
+
+Choose **Rename layout…** from the layout list or use the pencil button. Press **Enter** to save the name or **Esc** to cancel. Click the color-coded **SMMA** legend to jump to the moving-average settings. Its lengths, timeframe and smoothing reflect the last applied settings.
+
 - **Timeframes** include 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Provider charts and indicators use completed candles. The 3h chart combines three consecutive hourly candles on UTC boundaries. Intraday history is bounded.
 - **Drawing tools** include price zones, horizontal levels, trend lines, Fibonacci retracements, and parallel channels. Choose a tool and click its anchor points. Use the Drawings panel for exact times, prices, labels, and styles, or drag an active drawing’s anchor on the chart.
 - **Layouts** save the selected symbol, each symbol’s chart timeframe and drawings, and indicator settings in the browser. Use **New layout** to start a blank workspace. **Export backup** saves the active layout as version 1 JSON. Back up each layout individually.
