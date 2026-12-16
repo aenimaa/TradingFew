@@ -6,7 +6,7 @@ import { loadBinance } from './binance.ts';
 import { AVERAGE_COLORS, MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings, type LineCoverage } from './averages.ts';
 import {
   BINANCE_BTC, DAY, HEADLINES, HISTORY, INTERVAL_SECONDS, MARKETS, TWELVE_GOLD, barsFor, candleCloseTime, isInterval, isLiveMarket,
-  type Interval, type LiveMarket, type Market, type MarketSnapshot,
+  type Candle, type Interval, type LiveMarket, type Market, type MarketSnapshot,
 } from './market.ts';
 import {
   addLayout, DRAWING_TYPES, updateActiveLayout, validAnchors,
@@ -15,7 +15,7 @@ import {
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const chartHost = byId<HTMLDivElement>('chart');
-const view = createStudy(chartHost, renderCoverage);
+const view = createStudy(chartHost, renderCoverage, renderCandle);
 const layoutName = byId<HTMLInputElement>('layout-name');
 const savedLayouts = byId<HTMLSelectElement>('saved-layouts');
 const objectList = byId<HTMLSelectElement>('object-list');
@@ -104,6 +104,23 @@ function quote(market: Market) {
   };
 }
 
+function renderCandle(bar?: Candle) {
+  const prices = byId('ohlc');
+  prices.replaceChildren();
+  if (!bar) return;
+  prices.dataset.direction = bar.close >= bar.open ? 'up' : 'down';
+  for (const key of ['open', 'high', 'low', 'close'] as const) {
+    const value = document.createElement('span');
+    value.textContent = currency.format(bar[key]);
+    prices.append(key[0].toUpperCase(), value);
+  }
+}
+
+const picker = byId<HTMLSelectElement>('symbol-picker');
+picker.addEventListener('change', () => {
+  watchEntries.get(picker.value as Market)?.button.click();
+  picker.value = workspace().market;
+});
 for (const market of Object.keys(MARKETS) as Market[]) {
   const button = document.createElement('button');
   button.type = 'button';
@@ -113,6 +130,9 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   const symbol = document.createElement('strong');
   const source = document.createElement('small');
   symbol.textContent = market.split(':').at(-1)!;
+  const option = new Option(symbol.textContent + ' · ' + MARKETS[market].source, market);
+  option.disabled = button.disabled;
+  picker.add(option);
   symbol.title = market;
   source.textContent = MARKETS[market].source;
   const age = document.createElement('small');
@@ -124,7 +144,11 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   const change = document.createElement('small');
   change.title = isLiveMarket(market) ? 'Change since the daily close preceding the quote' : 'Synthetic daily change';
   values.append(price, change);
-  button.append(identity, values);
+  const icon = document.createElement('i');
+  icon.className = 'asset';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.dataset.symbol = symbol.textContent;
+  button.append(icon, identity, values);
   button.addEventListener('click', () => {
     const active = workspace();
     if (market === active.market || !persist({ ...active, market }, `Opened ${market}.`)) return;
@@ -218,6 +242,10 @@ function renderMarket() {
   const real = isLiveMarket(market);
   byId('market-symbol').textContent = market.split(':').at(-1)!;
   byId('market-symbol').title = market;
+  picker.value = market;
+  byId('asset').dataset.symbol = byId('market-symbol').textContent!;
+  const interval = intervals[market];
+  byId('market-interval').textContent = interval === 'D' || interval === 'W' ? '1' + interval : interval;
   byId('market-name').textContent = MARKETS[market].name;
   const source = byId('market-source');
   source.textContent = real ? MARKETS[market].source : 'Synthetic data';
@@ -312,6 +340,16 @@ function showPanel(visible: boolean) {
 togglePanel.addEventListener('click', () => showPanel(inspector.hidden));
 
 const legend = byId('legend');
+byId('indicators').addEventListener('click', () => legend.click());
+for (const shortcut of document.querySelectorAll<HTMLButtonElement>('[data-panel]')) {
+  shortcut.addEventListener('click', () => {
+    showPanel(true);
+    const panel = byId(shortcut.dataset.panel!).closest('section')!;
+    panel.scrollIntoView({ block: 'start' });
+    panel.tabIndex = -1;
+    panel.focus({ preventScroll: true });
+  });
+}
 legend.addEventListener('click', () => {
   showPanel(true);
   averageForm.scrollIntoView({ block: 'nearest' });
@@ -674,6 +712,18 @@ document.addEventListener('keydown', event => {
 });
 
 byId('reset-view').addEventListener('click', view.resetView);
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-range]')) {
+  button.addEventListener('click', () => message(view.showRange(button.dataset.range!)));
+}
+
+function updateClock() {
+  const time = new Date().toISOString();
+  const clock = byId<HTMLTimeElement>('clock');
+  clock.dateTime = time;
+  clock.textContent = time.slice(11, 19) + ' UTC';
+}
+updateClock();
+window.setInterval(updateClock, 1000);
 
 function renderLayoutMenu() {
   const { catalog } = layouts;

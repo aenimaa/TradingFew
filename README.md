@@ -21,7 +21,11 @@ TWELVE_DATA_API_KEY=your_key_here
 
 ## Charts and layouts
 
-The chart fills the space beside a separately scrolling panel. Use the top-right button to hide or reopen that panel. On narrow screens the panel sits below the chart. The bottom bar shows save feedback and drawing placement progress. Press **Esc** or choose **Cancel** to stop placing a drawing.
+Choose a symbol and timeframe in the top bar. The watchlist includes the source for each symbol so you can distinguish demo candles from provider data. On desktop, move the crosshair to read a candle’s open, high, low and close. Move off the chart to see the last candle again. The quote and its timestamp stay separate from the crosshair readout.
+
+The left toolbar holds the drawing tools and **Reset view**. The right edge has shortcuts to the watchlist, drawing list, indicator settings and headlines. Use the top-right button to hide or reopen the panel. On narrow screens the panel sits below the chart. The bottom bar shows save feedback and drawing placement progress. Press **Esc** or choose **Cancel** to stop placing a drawing.
+
+The bottom range buttons zoom within loaded history, ending at the last available candle. They keep the selected interval and make no provider requests. For example, **1D** at the bottom of a daily chart shows one candle. For an intraday view, select a shorter interval above the chart first. **YTD** starts in January of the last candle’s UTC year. **All** fits the loaded candles.
 
 Choose **Rename layout…** from the layout list or use the pencil button. Press **Enter** to save the name or **Esc** to cancel. Click the color-coded **SMMA** legend to jump to the moving-average settings. Its lengths, timeframe and smoothing reflect the last applied settings.
 

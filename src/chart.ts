@@ -1,5 +1,5 @@
 import {
-  CandlestickSeries, ColorType, CrosshairMode, LineSeries, createChart, createSeriesMarkers,
+  CandlestickSeries, ColorType, CrosshairMode, LineSeries, LineStyle, createChart, createSeriesMarkers,
   type IPrimitivePaneRenderer, type ISeriesPrimitive, type Logical, type SeriesAttachedParameter,
   type SeriesMarker, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
@@ -162,24 +162,30 @@ class DrawingLayer implements ISeriesPrimitive<Time> {
   };
 }
 
-export function createStudy(host: HTMLElement, reportCoverage: (coverage: LineCoverage[]) => void) {
+export function createStudy(
+  host: HTMLElement,
+  reportCoverage: (coverage: LineCoverage[]) => void,
+  reportCandle: (bar?: Candle) => void,
+) {
+  const hair = { color: '#969baa', style: LineStyle.Dashed, labelBackgroundColor: '#343947' };
   const chart = createChart(host, {
     autoSize: true,
     layout: {
-      background: { type: ColorType.Solid, color: '#181d1f' },
-      textColor: '#a7b5b4',
+      background: { type: ColorType.Solid, color: '#131722' },
+      textColor: '#b2b5be',
       fontFamily: '"Segoe UI", sans-serif',
       attributionLogo: false,
     },
-    grid: { vertLines: { color: '#242d2e' }, horzLines: { color: '#293334' } },
-    crosshair: { mode: CrosshairMode.Normal },
-    rightPriceScale: { borderColor: '#343d3f', minimumWidth: 74, scaleMargins: { top: 0.12, bottom: 0.12 } },
-    timeScale: { borderColor: '#343d3f', rightOffset: 6, fixLeftEdge: true },
+    grid: { vertLines: { color: '#222631' }, horzLines: { color: '#222631' } },
+    crosshair: { mode: CrosshairMode.Normal, vertLine: hair, horzLine: hair },
+    localization: { priceFormatter: new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format },
+    rightPriceScale: { borderVisible: false, minimumWidth: 78, scaleMargins: { top: 0.14, bottom: 0.1 } },
+    timeScale: { borderVisible: false, rightOffset: 6, fixLeftEdge: true, minBarSpacing: 0.01 },
   });
   const candles = chart.addSeries(CandlestickSeries, {
-    upColor: '#62cbb2', downColor: '#e69587', borderVisible: false,
-    wickUpColor: '#76d3bd', wickDownColor: '#ebaa9e',
-    priceLineVisible: true,
+    upColor: '#00a999', downColor: '#f23645', borderVisible: false,
+    wickUpColor: '#00b3a4', wickDownColor: '#f23645',
+    priceLineVisible: true, priceLineStyle: LineStyle.Dotted,
   });
   const averages = AVERAGE_COLORS.map(color => chart.addSeries(LineSeries, {
     color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
@@ -191,6 +197,10 @@ export function createStudy(host: HTMLElement, reportCoverage: (coverage: LineCo
   const scale = chart.timeScale();
   const prices = chart.priceScale('right');
   let currentBars: Candle[] = [];
+  chart.subscribeCrosshairMove(event => {
+    const bar = event.seriesData.get(candles);
+    reportCandle(bar && 'open' in bar ? { ...bar, time: Number(bar.time) } : currentBars.at(-1));
+  });
   let pending: Viewport | undefined;
   let frame = 0;
 
@@ -246,6 +256,29 @@ export function createStudy(host: HTMLElement, reportCoverage: (coverage: LineCo
     position({ from: Math.max(0, times.length - 105), to: times.length + 5 }, null);
   }
 
+  function showRange(range: string) {
+    if (!times.length) return 'No candles loaded.';
+    const end = times[times.length - 1];
+    const start = new Date(end * 1000);
+    if (range === 'YTD') {
+      start.setUTCMonth(0, 1);
+      start.setUTCHours(0, 0, 0, 0);
+    } else if (range.endsWith('D')) start.setUTCDate(start.getUTCDate() - parseInt(range));
+    else if (range !== 'All') {
+      // Clamp month-end dates, e.g. March 31 back to February 28.
+      const months = parseInt(range) * (range.endsWith('Y') ? 12 : 1);
+      const day = start.getUTCDate();
+      start.setUTCMonth(start.getUTCMonth() - months + 1, 0);
+      start.setUTCDate(Math.min(day, start.getUTCDate()));
+    }
+    const time = start.getTime() / 1000;
+    const first = range === 'All' ? 0 : times.findIndex(t => range === 'YTD' ? t >= time : t > time);
+    const count = times.length - first;
+    position({ from: first - 0.5, to: times.length - 0.5 + count * 0.035 }, null);
+    if (range !== 'All' && time < times[0] - period) return range + ' exceeds loaded history. Showing all loaded candles.';
+    return range + ' · ' + count + (count === 1 ? ' candle' : ' candles');
+  }
+
   function setAverages(history: History | null, interval: Interval, settings: AverageSettings) {
     const study = history && currentBars.length ? calculateStudy(history, interval, settings) : null;
     const displayed = study?.lines ?? AVERAGE_COLORS.map(() => []);
@@ -266,6 +299,7 @@ export function createStudy(host: HTMLElement, reportCoverage: (coverage: LineCo
 
   return {
     resetView,
+    showRange,
     snapshot,
     setAverages,
     setMarket(history: History | null, interval: Interval, settings: AverageSettings, saved?: Viewport) {
@@ -278,6 +312,7 @@ export function createStudy(host: HTMLElement, reportCoverage: (coverage: LineCo
       markers.setMarkers([]);
       for (const average of averages) average.setData([]);
       candles.setData(bars.map(bar => ({ ...bar, time: bar.time as UTCTimestamp })));
+      reportCandle(bars.at(-1));
       setAverages(history, interval, settings);
       if (!times.length) return false;
       if (!saved) {

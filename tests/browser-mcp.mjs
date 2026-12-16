@@ -513,6 +513,118 @@ async function saveSafety(page, { url, originalFile, pendingFile }, activeBackup
   return { damaged };
 }
 
+// First run creates the demo layout. The second runs in a newly isolated browser.
+async function twoSessions(page, { url, backup, expected }, activeBackup) {
+  page.setDefaultTimeout(6000);
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  const saved = async () => (await activeBackup(page)).workspace;
+  // The decoder rebuilds objects in schema order. Preserve array order and compare every field.
+  const canonical = value => JSON.stringify(value, (_, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+      : item);
+  const settle = () => page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const select = symbol => page.locator('#symbol-picker').selectOption(symbol);
+  const chart = page.locator('#chart');
+  const label = page.locator('#drawing-form [name=label]');
+  const save = page.locator('#drawing-form [type=submit]');
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(url);
+  await chart.locator('canvas').first().waitFor();
+  check(await activeBackup(page) === null, 'Expected a fresh profile.');
+
+  if (!expected) {
+    await page.locator('#rename-layout').click();
+    await page.locator('#layout-name').fill('Short-term');
+    await page.locator('#layout-name').press('Enter');
+    await page.locator('#indicators').click();
+    check(await page.locator('[name=length0]').evaluate(el => el === document.activeElement), 'Indicator focus failed.');
+    await page.locator('[name=smoothingDays]').fill('3');
+    await page.locator('#averages-form [type=submit]').click();
+    const box = await chart.boundingBox();
+    const candle = page.locator('#ohlc');
+    const latest = await candle.innerText();
+    await page.mouse.move(box.x + box.width * .42, box.y + box.height * .57);
+    await settle();
+    check(latest && await candle.innerText() !== latest, 'OHLC did not follow the cursor.');
+    await page.mouse.move(1, 1);
+    await settle();
+    check(await candle.innerText() === latest, 'OHLC did not return to the last candle.');
+    for (const [range, count] of [['1D', 1], ['5D', 5], ['1M', 31], ['YTD', 334], ['All', 2520], ['1Y', 365]]) {
+      await page.locator('[data-range="' + range + '"]').click();
+      await settle();
+      check((await page.locator('#status').innerText()).startsWith(range + ' · ' + count + ' '), 'Wrong range ' + range);
+    }
+
+    async function place(tool, name, anchors, stroke = 'solid') {
+      await page.locator('[data-tool=' + tool + ']').click();
+      for (const [x, y] of anchors) await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+      await label.fill(name);
+      await page.locator('[name=stroke]').selectOption(stroke);
+      await save.click();
+      await page.locator('body[data-saving="false"]').waitFor();
+    }
+    await place('zone', 'Prior range', [[.18, .66], [.79, .71]]);
+    await place('zone', 'Daily resistance', [[.25, .24], [.86, .28]]);
+    const btc = (await saved()).drawings.BTCUSDT;
+    const span = (btc[0].anchors[1].time - btc[0].anchors[0].time) / 86400;
+    check(span > 220 && span < 260, '1Y did not adjust the displayed time scale.');
+    await select('XAUUSD');
+    await settle();
+    await place('level', 'Weekly level', [[.52, .48]]);
+    await place('trend', 'Gold support', [[.18, .76], [.82, .54]], 'dashed');
+    const original = await saved();
+    check(original.name === 'Short-term' && original.market === 'XAUUSD' && original.averages.smoothingDays === 3
+      && original.intervals.BTCUSDT === 'D' && original.intervals.XAUUSD === 'W'
+      && original.drawings.BTCUSDT.length === 2 && original.drawings.BTCUSDT.every(d => d.type === 'zone')
+      && original.drawings.XAUUSD.length === 2 && original.drawings.XAUUSD[0].type === 'level'
+      && original.drawings.XAUUSD[1].type === 'trend' && original.drawings.XAUUSD[1].style.dashed, 'Incomplete demo layout.');
+    const download = page.waitForEvent('download');
+    await page.locator('#backup').click();
+    await (await download).saveAs(backup);
+
+    // Reopen from storage after the original tab is gone, before testing portability.
+    const reopened = await page.context().newPage();
+    reopened.setDefaultTimeout(6000);
+    reopened.on('pageerror', error => errors.push(error.message));
+    await page.close();
+    await reopened.goto(url);
+    const compare = async () => check(canonical((await activeBackup(reopened)).workspace) === canonical(original),
+      'Saved layout changed during reopen or switching.');
+    await compare();
+    for (const [symbol, interval] of [['BTCUSDT', 'W'], ['BTCUSDT', 'D'], ['XAUUSD', 'D'], ['XAUUSD', 'W']]) {
+      await reopened.locator('[data-market="' + symbol + '"]').click();
+      await reopened.locator('[data-interval=' + interval + ']').click();
+      check(await reopened.locator('#drawing-count').innerText() === '2'
+        && await reopened.locator('#market-symbol').innerText() === symbol
+        && await reopened.locator('#market-interval').innerText() === '1' + interval, 'Wrong chart after switching.');
+    }
+    await compare();
+    check(!errors.length, errors.join('\n'));
+    return original;
+  }
+
+  await page.locator('#restore-file').setInputFiles(backup);
+  await page.locator('#import-new').click();
+  await page.locator('#status').filter({ hasText: 'Workspace backup restored.' }).waitFor();
+  check(canonical(await saved()) === canonical(expected), 'Fresh restore altered the layout.');
+  await page.locator('[data-panel="object-list"]').click();
+  await page.locator('#object-list').selectOption({ label: 'Gold support' });
+  await page.getByLabel('Anchor 2 price', { exact: true }).fill('2442.25');
+  await label.fill('Revised support');
+  await save.click();
+  await page.locator('body[data-saving="false"]').waitFor();
+  await page.reload();
+  const changed = expected.drawings.XAUUSD[1];
+  changed.anchors[1].price = 2442.25;
+  changed.label = 'Revised support';
+  check(canonical(await saved()) === canonical(expected), 'The recovered edit failed or changed other fields.');
+  check(!errors.length, errors.join('\n'));
+  return 'Fresh profile restored two BTC zones, a gold level and dashed trend. Only the edited label and price changed across reload.';
+}
+
 async function desktop(page, { url, output }) {
   page.setDefaultTimeout(6000);
   const check = (condition, label) => { if (!condition) throw new Error(label); };
@@ -918,6 +1030,14 @@ try {
   const runScenario = (scenario, settings) => call(run.name, {
     code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)}, ${activeBackup.toString()})`,
   });
+  const demo = join(output, 'short-term.json');
+  const firstSession = await runScenario(twoSessions, { url, backup: demo });
+  await call('browser_close');
+  const exported = JSON.parse(await readFile(demo, 'utf8')).workspace;
+  assert.deepEqual(exported, JSON.parse(firstSession.replace(/^### Result\s*/, '')));
+  console.log('Named layout matched its export after tab reopen, symbol switches and interval changes.');
+  console.log(await runScenario(twoSessions, { url, backup: demo, expected: exported }));
+  await call('browser_close');
   console.log(await runScenario(indicatorHistory, { url, output }));
   await call('browser_close');
   console.log(await runScenario(desktop, { url, output }));

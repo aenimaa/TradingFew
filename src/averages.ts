@@ -8,7 +8,7 @@ export type AverageSettings = {
 };
 export const MAX_LENGTH = 1000;
 export const MAX_SMOOTHING_DAYS = 365;
-export const AVERAGE_COLORS = ['#eac878', '#62d8bd', '#8ca9ff', '#e9a1d0'];
+export const AVERAGE_COLORS = ['#f44353', '#f69114', '#dfc522', '#47a854'];
 export type Sample = { time: number; value: number };
 export type LineCoverage = {
   interval: Interval;
