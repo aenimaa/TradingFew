@@ -23,6 +23,26 @@
         <input id="restore-file" type="file" accept=".json,application/json" aria-label="Workspace backup file" hidden>
       </div>
     </header>
+    <section id="save-warning" aria-label="Layout recovery" hidden>
+      <p id="save-detail" role="alert"></p>
+      <div>
+        <button id="export-pending" type="button">Export this layout</button>
+        <button id="download-original" type="button">Download original data</button>
+        <button id="recover-layouts" type="button">Use recovered layouts</button>
+        <button id="save-copy" type="button">Save as copy</button>
+        <button id="retry-save" type="button">Retry save</button>
+        <button id="reload-saved" type="button">Reload saved layouts</button>
+      </div>
+    </section>
+    <dialog id="import-dialog" aria-labelledby="import-title">
+      <h2 id="import-title">Restore backup</h2>
+      <p id="import-description"></p>
+      <form method="dialog">
+        <button id="import-new" value="new" autofocus>Open as new layout</button>
+        <button id="import-replace" value="replace">Replace active layout</button>
+        <button value="cancel">Cancel</button>
+      </form>
+    </dialog>
     <main class="workspace">
       <section class="study" aria-label="Chart workspace">
         <div class="chart-heading">

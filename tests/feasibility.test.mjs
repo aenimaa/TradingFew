@@ -4,7 +4,7 @@ import { calculateAverages, crossoverSignals } from '../src/averages.ts';
 import { DAY, HISTORY, INTERVAL_SECONDS, barsFor } from '../src/market.ts';
 import {
   activeWorkspace, addLayout, decodeWorkspace, defaultCatalog, defaultWorkspace, DRAWING_TYPES,
-  encodeWorkspace, readLayoutCatalog, saveLayoutCatalog, STORAGE_KEY, updateActiveLayout,
+  decodeLayoutCatalog, encodeLayoutCatalog, encodeWorkspace, STORAGE_KEY, updateActiveLayout,
 } from '../src/workspace.ts';
 
 const date = Date.UTC(2026, 8, 1) / 1000;
@@ -12,6 +12,8 @@ const memoryStorage = (items = new Map()) => ({
   getItem: key => items.get(key) ?? null,
   setItem: (key, value) => items.set(key, value),
 });
+const readLayoutCatalog = storage => decodeLayoutCatalog(storage.getItem(STORAGE_KEY));
+const saveLayoutCatalog = (storage, catalog) => storage.setItem(STORAGE_KEY, encodeLayoutCatalog(catalog));
 const readActive = storage => activeWorkspace(readLayoutCatalog(storage));
 
 function fixtureDrawings(market, count) {
@@ -79,7 +81,7 @@ test('rejects malformed or unsupported import without replacing known-good data'
   assert.throws(() => decodeWorkspace('{"format":'));
 });
 
-test('upgrades a version 1 browser save and restores a version 1 backup only into the active layout', () => {
+test('upgrades a version 1 browser save and supports explicit replacement of the active layout', () => {
   const legacy = defaultWorkspace();
   legacy.name = 'Legacy layout';
   legacy.market = 'XAUUSD';

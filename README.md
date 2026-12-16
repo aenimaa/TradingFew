@@ -23,8 +23,21 @@ TWELVE_DATA_API_KEY=your_key_here
 
 - **Timeframes** include 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Provider charts and indicators use completed candles. The 3h chart combines three consecutive hourly candles on UTC boundaries. Intraday history is bounded.
 - **Drawing tools** include price zones, horizontal levels, trend lines, Fibonacci retracements, and parallel channels. Choose a tool and click its anchor points. Use the Drawings panel for exact times, prices, labels, and styles, or drag an active drawing’s anchor on the chart.
-- **Layouts** save the selected symbol, each symbol’s chart timeframe and drawings, and indicator settings in the browser. Use **New layout** to start a blank workspace. **Export backup** saves the active layout as JSON. **Restore** validates the full backup before updating the active layout. Back up each layout individually.
+- **Layouts** save the selected symbol, each symbol’s chart timeframe and drawings, and indicator settings in the browser. Use **New layout** to start a blank workspace. **Export backup** saves the active layout as version 1 JSON. Back up each layout individually.
 - **Moving averages** default to 20, 50, 100, and 200 periods and use the mean of open, high, low, and close. Chart follows the active interval. Daily and Weekly use fixed intervals. Optional smoothing averages the most recent completed daily samples of each line. Crossover markers pair lines 1 and 2, and lines 3 and 4.
+
+## Protecting your layouts
+
+**Restore** validates a backup and defaults to **Open as new layout**. Choose **Replace active layout** only when you want to discard its previous contents. If you edit the layout while the file is being read, choose the file again. Each backup can contain up to 4,000,000 bytes. Browser storage for all layouts can fill up sooner.
+
+TradingFew checks the saved collection under a browser lock before writing. Reload older tabs after upgrading so they use the same protection. If autosave pauses, your edits stay in the current tab. **Export this layout** includes pending changes. Export each edited layout before closing the tab or discarding changes.
+
+| What happened | What to do |
+| --- | --- |
+| Another tab saved first | **Save as copy** keeps the newer collection and adds separate copies of your edited layouts. **Reload saved layouts** discards your unsaved changes after confirmation. |
+| Damaged or unsupported local data | **Download original data** preserves the raw collection for recovery. This file differs from an individual layout backup. Review the readable layouts before confirming replacement. With no readable layouts, you can import a backup before starting a new collection. |
+| A write failed | Export pending changes, check available space and permissions, then use **Retry save**. |
+| Storage or browser locks are unavailable | Keep local JSON backups. Reopen on localhost in a browser with storage and Web Locks enabled before relying on autosave. |
 
 ## Data sources
 
@@ -59,7 +72,7 @@ npm run preview
 
 `check` runs the TypeScript and model tests. `build` writes to `dist/`. `preview` serves the build locally.
 
-For browser tests, keep `npm run dev` running on port 5173. With Chrome and Playwright MCP installed, point `TRADINGFEW_PLAYWRIGHT_CLI` to the `@playwright/mcp` package’s `cli.js` and run `npm run check:browser` in a second terminal. The suite mocks both provider APIs with synthetic data, checks drawing persistence and quote updates, and writes screenshots and backups to the ignored `.playwright-mcp/` directory.
+For browser tests, keep `npm run dev` running on port 5173. With Chrome and Playwright MCP installed, point `TRADINGFEW_PLAYWRIGHT_CLI` to the `@playwright/mcp` package’s `cli.js` and run `npm run check:browser` in a second terminal. The suite checks two-tab edits, damaged storage, backup recovery, drawing persistence and quote updates. It mocks both provider APIs with synthetic data and writes screenshots and backups to the ignored `.playwright-mcp/` directory.
 
 The repository also includes an optional Pine indicator for DegenView and a fixture that compares its moving averages against the browser implementation. [DegenView indicator and parity check](tools/degenview/README.md)
 

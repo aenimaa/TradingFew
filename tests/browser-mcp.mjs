@@ -59,6 +59,7 @@ async function call(name, args = {}) {
 }
 
 async function activeBackup(page) {
+  await page.locator('body[data-saving="false"]').waitFor();
   return page.evaluate(() => {
     const saved = JSON.parse(localStorage.getItem('tradingfew.workspace'));
     return saved?.format === 'tradingfew.layouts'
@@ -137,6 +138,7 @@ async function createAndExport(page, { url, count, backup, screenshot }, activeB
   await input.setInputFiles({
     name: 'synthetic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),
   });
+  await page.locator('#import-new').click();
   await status.filter({ hasText: 'Workspace backup restored.' }).waitFor();
   check(await countText() === String(count - 1), 'The seeded drawing count was incorrect.');
   await page.getByRole('button', { name: 'Level', exact: true }).click();
@@ -191,6 +193,7 @@ async function restoreFresh(page, { url, count, backup, backupData }, activeBack
   await page.locator('#chart canvas').first().waitFor();
   check(await countText() === '0' && await stored() === null, 'The restore profile already has workspace data.');
   await page.getByLabel('Workspace backup file').setInputFiles(backup);
+  await page.locator('#import-new').click();
   await page.getByRole('status').filter({ hasText: 'Workspace backup restored.' }).waitFor();
   check(await countText() === String(count), 'The restored drawing count was incorrect.');
   const restored = await stored();
@@ -205,6 +208,7 @@ async function restoreFresh(page, { url, count, backup, backupData }, activeBack
   check(JSON.stringify((await stored()).workspace.drawings.XAUUSD) === JSON.stringify(backupData.workspace.drawings.XAUUSD),
     'Editing Bitcoin altered gold drawing data.');
   await page.locator('[data-market="BTCUSDT"]').click();
+  await page.locator('body[data-saving="false"]').waitFor();
   await page.reload();
   await page.getByLabel('Drawing object').selectOption({ label: `Editable ${count}` });
   check(await page.getByLabel('Anchor 1 price', { exact: true }).inputValue() === '58999', 'Restored anchor edit did not persist.');
@@ -316,6 +320,7 @@ async function pilot(page, { url, screenshot }, activeBackup) {
   await page.getByLabel('Length 1', { exact: true }).fill('27');
   await page.getByRole('button', { name: 'Apply' }).click();
   await page.locator('[data-market="XAUUSD"]').click();
+  await page.locator('body[data-saving="false"]').waitFor();
   await page.reload();
   check(await layoutName.inputValue() === 'Second study' && await page.locator('#market-symbol').textContent() === 'XAUUSD',
     'The second layout name or active symbol was lost on reload.');
@@ -328,6 +333,7 @@ async function pilot(page, { url, screenshot }, activeBackup) {
     name: 'legacy-v1.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ ...legacy, workspace: { ...legacy.workspace, name: 'Restored legacy' } })),
   });
+  await page.locator('#import-new').click();
   await status.filter({ hasText: 'Workspace backup restored.' }).waitFor();
   check(await layoutName.inputValue() === 'Restored legacy' && await count.textContent() === '1', 'V1 file restore failed.');
   await chooser.selectOption({ label: 'Legacy pilot' });
@@ -351,12 +357,159 @@ async function pilot(page, { url, screenshot }, activeBackup) {
   await object.selectOption({ label: 'Intraday anchor' });
   check(await timeField.inputValue() === '2026-11-26T14:35', 'The weekly view discarded the intraday anchor time.');
   await timeframe('5m').click();
+  await page.locator('body[data-saving="false"]').waitFor();
   await page.reload();
   check(await timeframe('5m').getAttribute('aria-pressed') === 'true', 'The intraday timeframe was lost on reload.');
   await object.selectOption({ label: 'Intraday anchor' });
   check(await timeField.inputValue() === '2026-11-26T14:35', 'The intraday anchor was lost on reload.');
   check(runtimeErrors.length === 0, runtimeErrors.join('\n'));
   return { pilot: 'Quote and headline switching, named layouts, legacy restore, and intraday controls passed.', btc, gold };
+}
+
+async function saveSafety(page, { url, originalFile, pendingFile }, activeBackup) {
+  page.setDefaultTimeout(6000);
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const raw = () => page.evaluate(() => localStorage.getItem('tradingfew.workspace'));
+  const choose = (tab, interval) => tab.locator(`[data-interval="${interval}"]`).click();
+  const settled = tab => tab.locator('body[data-saving="false"]').waitFor();
+  const level = async tab => {
+    await tab.locator('[data-tool=level]').click();
+    const box = await tab.locator('#chart').boundingBox();
+    await tab.mouse.click(box.x + box.width * .4, box.y + box.height * .4);
+    await tab.waitForFunction(() => document.body.dataset.saving !== 'true');
+  };
+  const download = async (selector, path) => {
+    const event = page.waitForEvent('download');
+    await page.locator(selector).click();
+    await (await event).saveAs(path);
+  };
+  await page.goto(url);
+  await level(page);
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(6000);
+  other.on('pageerror', error => errors.push(error.message));
+  await other.goto(url);
+  await level(page);
+  await choose(other, 'W');
+  await other.waitForFunction(() => document.body.dataset.saving !== 'true');
+  check((await activeBackup(page)).workspace.drawings.BTCUSDT.length === 2, 'The stale tab erased a drawing.');
+  await other.locator('#save-copy').click();
+  await settled(other);
+  const both = JSON.parse(await raw());
+  check(both.layouts.initial.drawings.BTCUSDT.length === 2 && Object.keys(both.layouts).length === 2
+    && both.layouts[both.activeId].intervals.BTCUSDT === 'W', 'Saving a copy lost a version.');
+  await level(other);
+  const newer = await raw();
+  await choose(page, 'W');
+  await settled(page);
+  check(await raw() === newer && await page.locator('#save-copy').isVisible(), 'The older tab overwrote the new copy.');
+  await other.close();
+  await page.evaluate(() => { window.confirm = text => text.includes('Discard unsaved'); });
+  await page.locator('#reload-saved').click();
+  await page.locator('#save-warning').waitFor({ state: 'hidden' });
+
+  const damaged = await page.evaluate(() => {
+    const key = 'tradingfew.workspace';
+    const data = JSON.parse(localStorage.getItem(key));
+    data.layouts[data.activeId].intervals.XAUUSD = 'bad-data';
+    const value = JSON.stringify(data, null, 2);
+    localStorage.setItem(key, value);
+    return value;
+  });
+  await page.reload();
+  await choose(page, 'W');
+  await settled(page);
+  check(await raw() === damaged, 'Autosave replaced damaged storage.');
+  check(await page.locator('#drawing-count').textContent() === '2', 'The healthy layout was not recovered.');
+  await download('#download-original', originalFile);
+  await page.evaluate(() => { window.confirm = () => false; });
+  await page.locator('#recover-layouts').click();
+  check(await raw() === damaged, 'Declining recovery changed the original.');
+  await page.evaluate(() => { window.confirm = text => text.includes('Replace the damaged'); });
+  await page.locator('#recover-layouts').click();
+  await settled(page);
+  const recovered = JSON.parse(await raw());
+  check(Object.keys(recovered.layouts).length === 1 && recovered.layouts.initial.drawings.BTCUSDT.length === 2
+    && recovered.layouts.initial.intervals.BTCUSDT === 'W', 'Confirmed recovery did not save the healthy layout.');
+
+  const file = page.locator('#restore-file');
+  const backup = await activeBackup(page);
+  backup.workspace.name = 'Restored';
+  const upload = () => file.setInputFiles({
+    name: 'study.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)),
+  });
+  await page.evaluate(() => {
+    const read = File.prototype.text;
+    File.prototype.text = async function () {
+      File.prototype.text = read;
+      const contents = await read.call(this);
+      return new Promise(resolve => { window.finishRead = () => resolve(contents); });
+    };
+  });
+  await upload();
+  await page.waitForFunction(() => !!window.finishRead);
+  await level(page);
+  await page.evaluate(() => window.finishRead());
+  await page.locator('#status').filter({ hasText: 'changed' }).waitFor();
+  check((await activeBackup(page)).workspace.drawings.BTCUSDT.length === 3, 'A delayed restore erased an edit.');
+  await upload();
+  await page.locator('#import-new').click();
+  await page.locator('#status').filter({ hasText: 'Workspace backup restored.' }).waitFor();
+  await settled(page);
+  const restored = JSON.parse(await raw());
+  check(Object.keys(restored.layouts).length === 2 && restored.layouts.initial.drawings.BTCUSDT.length === 3
+    && restored.layouts[restored.activeId].name === 'Restored', 'Import did not preserve the previous layout.');
+  await level(page);
+  await upload();
+  await page.locator('#import-replace').click();
+  await page.locator('#status').filter({ hasText: 'Workspace backup restored.' }).waitFor();
+  await settled(page);
+  const replaced = JSON.parse(await raw());
+  check(replaced.activeId === restored.activeId && Object.keys(replaced.layouts).length === 2
+    && replaced.layouts[replaced.activeId].drawings.BTCUSDT.length === 2, 'Explicit replacement failed.');
+
+  const lastGood = await raw();
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    window.restoreWrites = () => { Storage.prototype.setItem = original; };
+    Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  });
+  await level(page);
+  await page.locator('#retry-save').waitFor();
+  check(await raw() === lastGood, 'Storage failure changed the saved catalog.');
+  await download('#export-pending', pendingFile);
+  await page.evaluate(() => window.restoreWrites());
+  await page.locator('#retry-save').click();
+  await settled(page);
+  check((await activeBackup(page)).workspace.drawings.BTCUSDT.length === 3, 'Retry failed to save the pending edit.');
+
+  // Hold the real origin lock until both tabs have staged their changes.
+  const second = await page.context().newPage();
+  second.setDefaultTimeout(6000);
+  await second.goto(url);
+  await page.evaluate(() => new Promise(ready => {
+    navigator.locks.request('tradingfew.workspace', () => new Promise(release => {
+      window.releaseLock = release;
+      ready();
+    }));
+  }));
+  await Promise.all([choose(page, '1h'), choose(second, '4h')]);
+  const tabs = [page, second];
+  await Promise.all(tabs.map(tab => tab.locator('body[data-saving="true"]').waitFor()));
+  await page.evaluate(() => window.releaseLock());
+  await Promise.all(tabs.map(settled));
+  const conflicts = await Promise.all(tabs.map(tab => tab.locator('#save-copy').isVisible()));
+  check(conflicts.filter(Boolean).length === 1, 'Simultaneous edits must produce exactly one conflict.');
+  const stale = tabs[conflicts.indexOf(true)];
+  await stale.locator('#save-copy').click();
+  await settled(stale);
+  const intervals = Object.values(JSON.parse(await raw()).layouts).map(layout => layout.intervals.BTCUSDT);
+  check(intervals.includes('1h') && intervals.includes('4h'), 'The competing timeframes did not both survive.');
+  await second.close();
+  check(errors.length === 0, errors.join('\n'));
+  return { damaged };
 }
 
 async function marketFeeds(page, { url }, activeBackup) {
@@ -494,6 +647,14 @@ try {
   const runScenario = (scenario, settings) => call(run.name, {
     code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)}, ${activeBackup.toString()})`,
   });
+  const originalFile = join(output, 'damaged-original.json');
+  const pendingFile = join(output, 'pending-layout.json');
+  const damaged = await runScenario(saveSafety, { url, originalFile, pendingFile });
+  const expected = JSON.parse(damaged.replace(/^### Result\s*/, '')).damaged;
+  assert.equal(await readFile(originalFile, 'utf8'), expected);
+  assert.equal(JSON.parse(await readFile(pendingFile, 'utf8')).workspace.drawings.BTCUSDT.length, 3);
+  console.log('Concurrent saves, conflict copy, recovery, imports and quota failure passed.');
+  await call('browser_close');
   for (const count of [31, 100]) {
     const backup = join(output, `feasibility-${count}.json`);
     const screenshot = count === 31 ? join(output, 'feasibility.png') : '';

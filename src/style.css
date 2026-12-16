@@ -52,6 +52,16 @@ strong, input[type="number"], .market-entry, .chart-footer, #drawing-count { fon
 .layout-name label { font-size: .77rem; color: var(--muted); }
 .layout-name input, .layout-name select { width: clamp(6.5rem, 13vw, 12rem); font-size: .83rem; }
 
+#save-warning { position: sticky; top: 0; z-index: 5; padding: 12px 20px; background: #31291c; border-bottom: 1px solid #78643c; }
+#save-detail { color: var(--accent); margin: 0 0 8px; font-size: .86rem; }
+#save-warning > div, #import-dialog form { display: flex; flex-wrap: wrap; gap: 8px; }
+#import-dialog { max-width: min(32rem, 94vw); color: inherit; background: var(--surface); padding: 20px; border: 1px solid var(--border); border-radius: 10px; }
+#import-dialog::backdrop { background: #0009; }
+#import-dialog h2 { font-size: 1.1rem; margin: 0; }
+#import-description { font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
+#import-new, #save-copy { color: var(--accent); }
+#import-replace { color: var(--down); }
+
 .workspace { max-width: 1540px; margin: auto; display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; padding: 14px 20px 0; align-items: start; }
 .study, .inspector { min-width: 0; }
 .study, .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }

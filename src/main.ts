@@ -1,5 +1,6 @@
 import './style.css';
 import { createStudy } from './chart.ts';
+import { createLayoutControls } from './layout-controls.ts';
 import { loadBinance } from './binance.ts';
 import { MAX_LENGTH, MAX_SMOOTHING_DAYS, type AverageMode, type AverageSettings } from './averages.ts';
 import {
@@ -7,9 +8,8 @@ import {
   type Interval, type LiveMarket, type Market, type MarketSnapshot,
 } from './market.ts';
 import {
-  activeWorkspace, addLayout, decodeWorkspace, defaultCatalog, DRAWING_TYPES, encodeWorkspace, MAX_BACKUP_SIZE,
-  readLayoutCatalog, saveLayoutCatalog, updateActiveLayout, validAnchors,
-  type Anchor, type Drawing, type DrawingType, type LayoutCatalog, type Workspace,
+  addLayout, DRAWING_TYPES, updateActiveLayout, validAnchors,
+  type Anchor, type Drawing, type DrawingType, type Workspace,
 } from './workspace.ts';
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -22,7 +22,6 @@ const averageForm = byId<HTMLFormElement>('averages-form');
 const drawingForm = byId<HTMLFormElement>('drawing-form');
 const anchorsContainer = byId<HTMLDivElement>('anchors');
 const watchlist = byId<HTMLDivElement>('watchlist');
-const restoreFile = byId<HTMLInputElement>('restore-file');
 const status = byId<HTMLParagraphElement>('status');
 const tools = document.querySelectorAll<HTMLButtonElement>('[data-tool]');
 const intervalButtons = document.querySelectorAll<HTMLButtonElement>('[data-interval]');
@@ -35,12 +34,10 @@ const liveLabels = {
   [TWELVE_GOLD]: { provider: 'Twelve Data', quote: 'Latest Twelve Data minute', sourceId: 'twelve-data' },
 };
 
-let catalog: LayoutCatalog;
 let selected: string | null = null;
 let tool: DrawingType | 'select' = 'select';
 let draft: Anchor[] = [];
 let drag: { pointerId: number; index: number; drawing: Drawing } | null = null;
-let restoreRequest = 0;
 const liveData: Partial<Record<LiveMarket, MarketSnapshot>> = {};
 const liveErrors: Partial<Record<LiveMarket, string>> = {};
 let marketRequest: AbortController | null = null;
@@ -50,30 +47,11 @@ function message(content: string, error = false) {
   status.dataset.error = String(error);
 }
 
-try {
-  catalog = readLayoutCatalog(localStorage);
-  message('Changes are saved in this browser.');
-} catch {
-  catalog = defaultCatalog();
-  message('The local layout could not be opened. You can restore a backup.', true);
-}
-
-const workspace = () => activeWorkspace(catalog);
-
-function persistCatalog(next: LayoutCatalog, detail: string) {
-  try {
-    saveLayoutCatalog(localStorage, next);
-  } catch {
-    message('The change could not be saved. Check browser storage and try again.', true);
-    return false;
-  }
-  catalog = next;
-  message(detail);
-  return true;
-}
+const layouts = createLayoutControls(renderWorkspace, message);
+const { persistCatalog, workspace } = layouts;
 
 function persist(next: Workspace, detail: string) {
-  return persistCatalog(updateActiveLayout(catalog, next), detail);
+  return persistCatalog(updateActiveLayout(layouts.catalog, next), detail);
 }
 
 const drawings = () => workspace().drawings[workspace().market];
@@ -362,10 +340,10 @@ layoutName.addEventListener('change', () => {
 });
 
 savedLayouts.addEventListener('change', () => {
+  const { catalog } = layouts;
   const activeId = savedLayouts.value;
   if (!Object.hasOwn(catalog.layouts, activeId)) return;
   if (persistCatalog({ ...catalog, activeId }, `Opened layout ${catalog.layouts[activeId].name}.`)) {
-    restoreRequest++;
     renderWorkspace();
   } else {
     savedLayouts.value = catalog.activeId;
@@ -373,8 +351,7 @@ savedLayouts.addEventListener('change', () => {
 });
 
 byId('new-layout').addEventListener('click', () => {
-  if (!persistCatalog(addLayout(catalog, crypto.randomUUID()), 'Created a new layout.')) return;
-  restoreRequest++;
+  if (!persistCatalog(addLayout(layouts.catalog, crypto.randomUUID()), 'Created a new layout.')) return;
   renderWorkspace();
   layoutName.select();
 });
@@ -546,34 +523,9 @@ document.addEventListener('keydown', event => {
 });
 
 byId('reset-view').addEventListener('click', view.resetView);
-byId('backup').addEventListener('click', () => {
-  const url = URL.createObjectURL(new Blob([encodeWorkspace(workspace())], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'tradingfew.workspace.json';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  message('Workspace backup exported.');
-});
-
-byId('restore').addEventListener('click', () => restoreFile.click());
-restoreFile.addEventListener('change', async () => {
-  const file = restoreFile.files?.[0];
-  restoreFile.value = '';
-  if (!file) return;
-  const request = ++restoreRequest;
-  try {
-    if (file.size > MAX_BACKUP_SIZE) throw new Error('This backup exceeds the import size limit.');
-    const restored = decodeWorkspace(await file.text());
-    if (request !== restoreRequest) return;
-    if (persist(restored, 'Workspace backup restored.')) renderWorkspace();
-  } catch (error) {
-    if (request !== restoreRequest) return;
-    message(`Restore failed. ${error instanceof Error ? error.message : 'The backup could not be read.'}`, true);
-  }
-});
 
 function renderLayoutMenu() {
+  const { catalog } = layouts;
   savedLayouts.replaceChildren(...Object.entries(catalog.layouts).map(([id, layout]) => new Option(layout.name, id)));
   savedLayouts.value = catalog.activeId;
   layoutName.value = workspace().name;

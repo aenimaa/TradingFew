@@ -154,23 +154,43 @@ export function decodeWorkspace(json: string): Workspace {
 export const defaultCatalog = (workspace = defaultWorkspace()): LayoutCatalog =>
   ({ activeId: 'initial', layouts: { initial: workspace } });
 
-export function saveLayoutCatalog(storage: Pick<Storage, 'setItem'>, catalog: LayoutCatalog) {
+export function checkBackupSize(catalog: LayoutCatalog) {
   requireValid(byteSize(encodeWorkspace(activeWorkspace(catalog))) <= MAX_BACKUP_SIZE,
     'The layout exceeds the available backup size.');
-  storage.setItem(STORAGE_KEY, JSON.stringify({ format: CATALOG_FORMAT, version: 1, ...catalog }));
 }
 
-export function readLayoutCatalog(storage: Pick<Storage, 'getItem'>): LayoutCatalog {
-  const raw = storage.getItem(STORAGE_KEY);
+export function encodeLayoutCatalog(catalog: LayoutCatalog) {
+  checkBackupSize(catalog);
+  return JSON.stringify({ format: CATALOG_FORMAT, version: 1, ...catalog });
+}
+
+export function decodeLayoutCatalog(raw: string | null, salvage = false): LayoutCatalog {
   if (raw === null) return defaultCatalog();
   const envelope = record(JSON.parse(raw), 'The local layout data is malformed.');
   if (envelope.format === FORMAT) return defaultCatalog(decodeWorkspaceEnvelope(envelope));
   const { format, version, activeId, layouts } = envelope;
   requireValid(format === CATALOG_FORMAT && version === 1, 'The local layout version is unsupported.');
-  const entries = record(layouts, 'The local layouts are missing.');
-  requireValid(typeof activeId === 'string' && Object.hasOwn(entries, activeId), 'The active layout is missing.');
-  return {
-    activeId,
-    layouts: Object.fromEntries(Object.entries(entries).map(([id, value]) => [id, readWorkspacePayload(value)])),
-  };
+  const entries = Object.entries(record(layouts, 'The local layouts are missing.'));
+  const valid = new Map<string, Workspace>();
+  for (const [id, value] of entries) {
+    try {
+      valid.set(id, readWorkspacePayload(value));
+    } catch (error) {
+      if (!salvage) throw error;
+    }
+  }
+  const current = typeof activeId === 'string' && valid.has(activeId) ? activeId
+    : salvage ? valid.keys().next().value : undefined;
+  requireValid(current !== undefined, 'The active layout is missing.');
+  return { activeId: current, layouts: Object.fromEntries(valid) };
+}
+
+export function appendLayout(catalog: LayoutCatalog, id: string, layout: Workspace, copy = false): LayoutCatalog {
+  const names = new Set(Object.values(catalog.layouts).map(item => item.name));
+  let name = layout.name;
+  for (let serial = 1; (serial === 1 && copy) || names.has(name); serial++) {
+    const suffix = serial === 1 ? ' (copy)' : ` (copy ${serial})`;
+    name = layout.name.slice(0, 48 - suffix.length) + suffix;
+  }
+  return { activeId: id, layouts: { ...catalog.layouts, [id]: { ...layout, name } } };
 }
