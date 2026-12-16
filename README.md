@@ -1,40 +1,72 @@
 # TradingFew
 
-TradingFew is an open-source charting project for marking up and revisiting market charts. It aims to keep drawings editable and portable, with local storage and no fixed drawing quota.
+TradingFew is a local charting workspace for marking up Bitcoin and gold charts. Drawings stay editable when you change timeframes, reopen a layout, or restore a backup. The app includes a watchlist, eight chart intervals, and four configurable smoothed moving averages.
 
 ## Run the browser pilot
 
-Use Node.js 22.18 or later.
+Install Node.js 22.18 or later, then run these commands from the project directory.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open the localhost address printed by Vite and choose **BINANCE:BTCUSDT** in the watchlist for real Binance Spot prices. The app requests public data directly from Binance and shows the latest returned trade and its UTC timestamp. The chart and indicators use completed candles. **Refresh Binance** requests a fresh snapshot. The 3h view combines complete hourly candles on UTC boundaries. Intraday history is bounded. An indicator starts plotting once its calculation and smoothing windows have enough history. [Binance public market API](https://github.com/binance/binance-spot-api-docs/blob/master/faqs/market_data_only.md) · [Binance market-data terms](https://www.binance.com/en/about-legal/terms-market-data)
+Open [TradingFew on localhost](http://127.0.0.1:5173/). Pick **BTCUSDT** or **XAUUSD** for an offline demo, or **BINANCE:BTCUSDT** for Binance Spot. Use **Refresh Binance** to pull a new snapshot. [Node.js downloads](https://nodejs.org/en/download)
 
-The **TWELVEDATA:XAUUSD** row opens on 1W. It uses Twelve Data’s aggregate Gold Spot / US Dollar series, and requires an API key with commodity market data and personal display access. Put the key in the gitignored `.env.local` as `TWELVE_DATA_API_KEY` and restart the local Vite server. The server sends the key to Twelve Data and returns completed candles and a timestamped minute quote to the chart. The provider’s public table shows weekly candles back to January 2014. The connector checks that the authorized response includes that history. [Weekly gold history](https://twelvedata.com/markets/300755/commodity/xau-usd/historical-data?start_date=2014-01-01&end_date=2014-12-31&interval=1week) · [Twelve Data plans](https://twelvedata.com/pricing)
+For **TWELVEDATA:XAUUSD**, use a Twelve Data API key with commodity market data and personal display access. Add the following line to the gitignored `.env.local` file, replace the placeholder with your key, and restart Vite. Select the watchlist row to open the weekly chart. Vite reads the key on the server and sends it to Twelve Data. [Twelve Data plans](https://twelvedata.com/pricing)
 
-The **BTCUSDT** and **XAUUSD** demo rows use synthetic prices. Each provider has its own drawings and chart timeframe. Provider prices stay in memory, and layout backups contain drawing and indicator settings. Real-market news is pending a linked feed.
+```dotenv
+TWELVE_DATA_API_KEY=your_key_here
+```
 
-Chart shortcuts are 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Demo intraday candles are generated from the same synthetic daily series. Each symbol keeps its chart timeframe. Intraday drawing anchors retain minute precision in UTC when switching timeframe, reopening a layout, or restoring a backup.
+## Charts and layouts
 
-Select a drawing tool and click its anchor points on the chart. Use the Drawings panel to edit labels, styles, or anchor values, or drag an active drawing's anchor on the chart.
+- **Timeframes** include 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Provider charts and indicators use completed candles. The 3h chart combines three consecutive hourly candles on UTC boundaries. Intraday history is bounded.
+- **Drawing tools** include price zones, horizontal levels, trend lines, Fibonacci retracements, and parallel channels. Choose a tool and click its anchor points. Use the Drawings panel for exact times, prices, labels, and styles, or drag an active drawing’s anchor on the chart.
+- **Layouts** save the selected symbol, each symbol’s chart timeframe and drawings, and indicator settings in the browser. Use **New layout** to start a blank workspace. **Export backup** saves the active layout as JSON. **Restore** validates the full backup before updating the active layout. Back up each layout individually.
+- **Moving averages** default to 20, 50, 100, and 200 periods and use the mean of open, high, low, and close. Chart follows the active interval. Daily and Weekly use fixed intervals. Optional smoothing averages the most recent completed daily samples of each line. Crossover markers pair lines 1 and 2, and lines 3 and 4.
 
-Use **New layout** to start a blank layout and the layout picker to switch between saved layouts. The browser saves each layout's name, selected symbol, chart timeframes, drawings, and indicator settings. Existing browser saves open as an initial layout. **Export backup** downloads the active layout as a version 1 JSON file. **Restore** validates the entire file before replacing the active layout. Each layout can be backed up individually.
+## Data sources
 
-The indicator plots four configurable SMMAs using OHLC4. Daily and Weekly use fixed candle intervals, and Chart follows the active chart interval. Smoothing averages the last X completed daily samples of each calculated line, using the latest completed weekly value when the calculation is weekly. Zero disables the extra pass. The first and second lengths cross as a pair, and so do the third and fourth. Markers use completed values on the displayed interval.
+| Watchlist | Data and access | Sources |
+| --- | --- | --- |
+| `BTCUSDT`, `XAUUSD` | Synthetic demo candles and quotes. The Bitcoin demo includes sample headlines generated in the project. | [Demo generator and headlines](src/market.ts) |
+| `BINANCE:BTCUSDT` | Binance Spot Bitcoin/USDT. The browser requests public candles, exchange time, and the latest returned trade directly from the market-data API. The quote shows its UTC timestamp. | [Market-data API](https://github.com/binance/binance-spot-api-docs/blob/master/faqs/market_data_only.md) · [Data terms](https://www.binance.com/en/about-legal/terms-market-data) |
+| `TWELVEDATA:XAUUSD` | Twelve Data’s aggregate Gold Spot / US Dollar series. The local server requests completed candles and a timestamped minute quote. The connector checks that the account response includes weekly candles back to January 2014. | [Instrument](https://twelvedata.com/markets/300755/commodity/xau-usd) · [2014 weekly history](https://twelvedata.com/markets/300755/commodity/xau-usd/historical-data?start_date=2014-01-01&end_date=2014-12-31&interval=1week) · [API](https://twelvedata.com/docs/market-data/time-series) · [Data terms](https://twelvedata.com/terms) |
 
-Run `npm run check` for type and feasibility checks and `npm run build` for the production bundle. The browser suite mocks both provider responses with synthetic data. An exact FOREX.com gold feed and public market-data release remain under evaluation.
+Provider prices stay in memory while the app runs. Layout backups contain workspace settings and drawings. The live chart’s Headlines panel is reserved for a future news feed.
 
-On the maintainer's Windows setup, keep the dev server running on port 5173 and run `npm run check:browser` in a second terminal. The test starts the shared Playwright MCP CLI in TradingFew's directory with isolated headless Chrome profiles. It writes synthetic backups and screenshots to `.playwright-mcp/` and prints browser automation timings for two drawing-entry exercises. Set `TRADINGFEW_PLAYWRIGHT_CLI` to the location of the pinned CLI if it is installed outside the shared tools directory.
+## Packages and tools
+
+| Package or tool | Version | Role | Project |
+| --- | --- | --- | --- |
+| `lightweight-charts` | 5.3.0 | Candlestick and indicator rendering | [TradingView Lightweight Charts™](https://github.com/tradingview/lightweight-charts) |
+| `fancy-canvas` | 2.1.0 | Canvas rendering dependency of Lightweight Charts | [Fancy Canvas](https://github.com/tradingview/fancy-canvas) |
+| `typescript` | 5.9.3 | Source language and type checking | [TypeScript](https://github.com/microsoft/TypeScript) |
+| `vite` | 8.4.1 | Local server, preview, and production build | [Vite](https://vite.dev/) |
+| Node.js and npm | Node.js 22.18+ | Runtime, package installation, and built-in test runner | [Node.js](https://nodejs.org/) · [npm](https://docs.npmjs.com/cli/) |
+| `@playwright/mcp` and Chrome | Playwright MCP 0.0.83 | Optional browser tests in isolated, headless Chrome profiles | [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Chrome](https://www.google.com/chrome/) |
+
+The package manifest lists direct npm dependencies. The lockfile records the full dependency tree, including build tools and platform-specific packages. The production build writes bundled dependency notices to `dist/third-party-licenses.md`. [Package manifest](package.json) · [Lockfile](package-lock.json)
+
+## Development
+
+```sh
+npm run check
+npm run build
+npm run preview
+```
+
+`check` runs the TypeScript and model tests. `build` writes to `dist/`. `preview` serves the build locally.
+
+For browser tests, keep `npm run dev` running on port 5173. With Chrome and Playwright MCP installed, point `TRADINGFEW_PLAYWRIGHT_CLI` to the `@playwright/mcp` package’s `cli.js` and run `npm run check:browser` in a second terminal. The suite mocks both provider APIs with synthetic data, checks drawing persistence and quote updates, and writes screenshots and backups to the ignored `.playwright-mcp/` directory.
+
+The repository also includes an optional Pine indicator for DegenView and a fixture that compares its moving averages against the browser implementation. [DegenView indicator and parity check](tools/degenview/README.md)
 
 ## Contributing
 
-Open an issue with the chart workflow you want to improve, the instrument and timeframe needed to reproduce it, and what you expect to see. Use public symbols and synthetic examples. Discuss substantial changes before opening a pull request.
+In an issue, describe the chart workflow, the symbol and timeframe, and the behavior you expect. Use public symbols and synthetic examples. Discuss substantial changes before opening a pull request.
 
 ## License
 
-[MIT](LICENSE)
-
-The chart uses TradingView Lightweight Charts™, distributed under Apache-2.0. [Upstream license and attribution](https://github.com/tradingview/lightweight-charts#license)
+TradingFew code is MIT-licensed. TradingView Lightweight Charts™ is distributed under Apache-2.0. Market data use is governed by each provider’s terms in the data sources table. [TradingFew license](LICENSE) · [Lightweight Charts license and attribution](https://github.com/tradingview/lightweight-charts#license)
