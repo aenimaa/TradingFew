@@ -7,51 +7,26 @@ import { AVERAGE_COLORS, calculateStudy, crossoverSignals, type AverageSettings,
 import { barsFor, DAY, INTERVAL_SECONDS, MINUTE, type Candle, type History, type Interval } from './market.ts';
 import { captureViewport, projectViewport, type Viewport } from './viewport.ts';
 import type { Anchor, Drawing } from './workspace.ts';
+import { levelLabel, shapeFor, type Line, type Point } from './drawing-geometry.ts';
 
-type Point = { x: number; y: number };
-type Line = { start: Point; end: Point; dashed?: boolean; label?: string };
-type Shape = { points: Point[]; lines: Line[]; fill?: Point[] };
-
-const point = (x: number, y: number): Point => ({ x, y });
-const line = (start: Point, end: Point): Line => ({ start, end });
-const RETRACEMENTS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-
-function shapeFor(drawing: Drawing, points: Point[], width: number): Shape {
-  const [a, b, c] = points;
-  switch (drawing.type) {
-    case 'level':
-      return { points, lines: [line(point(0, a.y), point(width, a.y))] };
-    case 'trend':
-      return { points, lines: [line(a, b)] };
-    case 'zone': {
-      const topRight = point(b.x, a.y);
-      const bottomLeft = point(a.x, b.y);
-      return {
-        points,
-        lines: [line(a, topRight), line(topRight, b), line(b, bottomLeft), line(bottomLeft, a)],
-        fill: [a, topRight, b, bottomLeft],
-      };
-    }
-    case 'fib':
-      return {
-        points,
-        lines: RETRACEMENTS.map(ratio => {
-          const y = a.y + (b.y - a.y) * ratio;
-          return { start: point(Math.min(a.x, b.x), y), end: point(Math.max(a.x, b.x), y), label: String(ratio) };
-        }),
-      };
-    case 'channel': {
-      const offset = c.y - (a.y + (b.y - a.y) * (c.x - a.x) / (b.x - a.x));
-      const farA = point(a.x, a.y + offset);
-      const farB = point(b.x, b.y + offset);
-      return {
-        points,
-        fill: [a, b, farB, farA],
-        lines: [line(a, b), line(farA, farB), {
-          start: point(a.x, a.y + offset / 2), end: point(b.x, b.y + offset / 2), dashed: true,
-        }],
-      };
-    }
+function drawRetracements(context: CanvasRenderingContext2D, lines: Line[], width: number, height: number) {
+  const { start, end } = lines[0];
+  if (end.x < 0 || start.x > width) return;
+  const occupied: number[] = [];
+  // Keep the endpoints and midpoint first when the levels are close together.
+  for (const index of [0, 6, 3, 1, 5, 2, 4]) {
+    const { level, start: { y } } = lines[index];
+    if (!level || y < 8 || y > height - 8 || occupied.some(other => Math.abs(other - y) < 16)) continue;
+    occupied.push(y);
+    const text = levelLabel(level);
+    const length = context.measureText(text).width;
+    const x = start.x >= length + 12 ? start.x - length - 8
+      : Math.max(4, Math.min(start.x + 8, width - length - 4));
+    context.save();
+    context.fillStyle = '#131722ed';
+    context.fillRect(x - 3, y - 8, length + 6, 16);
+    context.restore();
+    context.fillText(text, x, y + 4);
   }
 }
 
@@ -134,11 +109,12 @@ class DrawingLayer implements ISeriesPrimitive<Time> {
           context.moveTo(segment.start.x, segment.start.y);
           context.lineTo(segment.end.x, segment.end.y);
           context.stroke();
-          if (segment.label) context.fillText(segment.label, segment.end.x + 5, segment.end.y - 3);
         }
+        if (drawing.type === 'fib') drawRetracements(context, shape.lines, mediaSize.width, mediaSize.height);
         if (drawing.label) {
           const { x, y } = shape.points[0];
-          context.fillText(drawing.label, Math.max(5, Math.min(x + 6, mediaSize.width - 90)), y - 7);
+          const labelY = drawing.type === 'fib' ? Math.min(y, shape.points[1].y) - 13 : y - 7;
+          context.fillText(drawing.label, Math.max(5, Math.min(x + 6, mediaSize.width - 90)), labelY);
         }
         if (selected) {
           for (const { x, y } of shape.points) {
@@ -227,9 +203,16 @@ export function createStudy(
 
   const overlay = new DrawingLayer(anchor => {
     if (!times.length) return null;
-    const x = scale.logicalToCoordinate(logicalAt(anchor.time) as Logical);
+    // The series accepts only whole logical indices. Interpolate between
+    // candle centers for anchors inside a weekly bar or a market gap.
+    const logical = logicalAt(anchor.time);
+    const left = Math.floor(logical);
+    const x0 = scale.logicalToCoordinate(left as Logical);
+    const x1 = scale.logicalToCoordinate((left + 1) as Logical);
+    if (x0 === null || x1 === null) return null;
+    const x = x0 + (logical - left) * (x1 - x0);
     const y = candles.priceToCoordinate(anchor.price);
-    return x === null || y === null ? null : point(x, y);
+    return y === null ? null : { x, y };
   }, () => scale.width());
   candles.attachPrimitive(overlay);
 

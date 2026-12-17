@@ -13,6 +13,8 @@ npm run dev
 
 Open [TradingFew on localhost](http://127.0.0.1:5173/). Pick **BTCUSDT** or **XAUUSD** for an offline demo, or **BINANCE:BTCUSDT** for Binance Spot. Use **Refresh Binance** to pull a new snapshot. [Node.js downloads](https://nodejs.org/en/download)
 
+If the operating system blocks port 5173, run `npm run dev -- --port 15173` and open [TradingFew on port 15173](http://127.0.0.1:15173/). The browser keeps layouts separate for each host and port. Return to the original address to see earlier saves, or use **Export backup** and **Restore → Open as new layout** to move a layout between addresses.
+
 For **TWELVEDATA:XAUUSD**, use a Twelve Data API key with commodity market data and personal display access. Add the following line to the gitignored `.env.local` file, replace the placeholder with your key, and restart Vite. Select the watchlist row to open the weekly chart. Vite reads the key on the server and sends it to Twelve Data. [Twelve Data plans](https://twelvedata.com/pricing)
 
 ```dotenv
@@ -31,6 +33,7 @@ Choose **Rename layout…** from the layout list or use the pencil button. Press
 
 - **Timeframes** include 1m, 5m, 30m, 1h, 3h, 4h, 1D, and 1W. Provider charts and indicators use completed candles. The 3h chart combines three consecutive hourly candles on UTC boundaries. Intraday history is bounded.
 - **Drawing tools** include price zones, horizontal levels, trend lines, Fibonacci retracements, and parallel channels. Choose a tool and click its anchor points. Use the Drawings panel for exact times, prices, labels, and styles, or drag an active drawing’s anchor on the chart.
+- **Fibonacci retracements** run from 0 at the first anchor to 1 at the second. The chart pairs each ratio with a price and hides overlapping labels. Select the drawing and expand **Saved retracement levels** for all seven prices. The channel’s dashed midpoint follows its two outer lines. Anchors between candles retain their position when switching intervals.
 - **Layouts** save the selected symbol, each symbol’s chart timeframe and drawings, and indicator settings in the browser. Use **New layout** to start a blank workspace. **Export backup** saves the active layout as version 1 JSON. Back up each layout individually.
 - **Moving averages** default to 20, 50, 100, and 200 periods and use the mean of open, high, low, and close. Chart follows the active interval. Daily and Weekly use fixed intervals. Optional smoothing averages the most recent completed daily samples of each line. Crossover markers pair lines 1 and 2, and lines 3 and 4.
 
@@ -52,14 +55,14 @@ Provider charts show the quote time separately from the last completed candle’
 
 **Restore** validates a backup and defaults to **Open as new layout**. Choose **Replace active layout** only when you want to discard its previous contents. If you edit the layout while the file is being read, choose the file again. Each backup can contain up to 4,000,000 bytes. Browser storage for all layouts can fill up sooner.
 
-TradingFew checks the saved collection under a browser lock before writing. Reload older tabs after upgrading so they use the same protection. If autosave pauses, your edits stay in the current tab. **Export this layout** includes pending changes. Export each edited layout before closing the tab or discarding changes.
+TradingFew checks the saved collection under a browser lock before writing. Layouts stay in local storage. A revision number in IndexedDB helps detect competing edits when another tab’s updates are slow to arrive. Reload older tabs after upgrading so they use the same protection. If autosave pauses, your edits stay in the current tab. **Export this layout** includes pending changes. Export each edited layout before closing the tab or discarding changes.
 
 | What happened | What to do |
 | --- | --- |
 | Another tab saved first | **Save as copy** keeps the newer collection and adds separate copies of your edited layouts. **Reload saved layouts** discards your unsaved changes after confirmation. |
 | Damaged or unsupported local data | **Download original data** preserves the raw collection for recovery. This file differs from an individual layout backup. Review the readable layouts before confirming replacement. With no readable layouts, you can import a backup before starting a new collection. |
 | A write failed | Export pending changes, check available space and permissions, then use **Retry save**. |
-| Storage or browser locks are unavailable | Keep local JSON backups. Reopen on localhost in a browser with storage and Web Locks enabled before relying on autosave. |
+| Storage or browser locks are unavailable | Keep local JSON backups. Reopen on localhost in a browser with local storage, IndexedDB and Web Locks enabled before relying on autosave. |
 
 ## Data sources
 
@@ -71,7 +74,9 @@ TradingFew checks the saved collection under a browser lock before writing. Relo
 
 Gold uses the exchange time zone reported with the daily and weekly series. The connector requires every Monday opening date from January 6, 2014 through the latest week whose next exchange-local Monday has begun. This conservative calendar cutoff keeps developing weeks out of the indicator. A missing week, unknown time zone or unexpected weekly calendar blocks that snapshot. Account access, actual session boundaries and quote delay still need verification against a live entitled response. [Twelve Data time series](https://twelvedata.com/docs/market-data/time-series)
 
-Provider prices stay in memory while the app runs. Layout backups contain workspace settings and drawings. Live symbols show **Not connected** for headlines until a suitable news source is verified. Only the demo Bitcoin chart displays synthetic headlines.
+Provider prices stay in memory while the app runs. Layout backups contain workspace settings and drawings. Only the demo Bitcoin chart displays synthetic headlines.
+
+The **Headlines** panel links to the selected market’s news on TradingView in a new tab. Bitcoin opens [Binance BTCUSDT](https://www.tradingview.com/symbols/BTCUSDT/news/?exchange=BINANCE). Gold opens [FOREX.com XAUUSD](https://www.tradingview.com/symbols/XAUUSD/news/?exchange=FOREXCOM), including when the chart source is Twelve Data. TradingFew does not fetch or store external headlines.
 
 ## Packages and tools
 
@@ -96,7 +101,7 @@ npm run preview
 
 `check` runs the TypeScript and model tests. `build` writes to `dist/`. `preview` serves the build locally.
 
-For browser tests, keep `npm run dev` running on port 5173. With Chrome and Playwright MCP installed, point `TRADINGFEW_PLAYWRIGHT_CLI` to the `@playwright/mcp` package’s `cli.js` and run `npm run check:browser` in a second terminal. The suite checks two-tab edits, damaged storage, backup recovery, drawing persistence and quote updates. It mocks both provider APIs with synthetic data and writes screenshots and backups to the ignored `.playwright-mcp/` directory.
+For browser tests, keep `npm run dev` running. With Chrome and Playwright MCP installed, point `TRADINGFEW_PLAYWRIGHT_CLI` to the `@playwright/mcp` package’s `cli.js` and run `npm run check:browser` in a second terminal. If you changed the port, set `TRADINGFEW_TEST_PORT` to the same number in the second terminal first. The suite checks two-tab edits, damaged storage, backup recovery, chart interactions, quote updates and news destinations. It mocks both provider APIs with synthetic data and writes screenshots and backups to the ignored `.playwright-mcp/` directory.
 
 The repository also includes an optional Pine indicator for DegenView and a fixture that compares its moving averages against the browser implementation. [DegenView indicator and parity check](tools/degenview/README.md)
 

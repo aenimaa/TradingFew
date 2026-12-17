@@ -9,13 +9,15 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const output = join(root, '.playwright-mcp');
 const cli = process.env.TRADINGFEW_PLAYWRIGHT_CLI
   ?? 'D:/Codex/tools/playwright-mcp/node_modules/@playwright/mcp/cli.js';
-const url = 'http://127.0.0.1:5173/';
+const port = Number(process.env.TRADINGFEW_TEST_PORT ?? 5173);
+assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid TradingFew test port.');
+const url = `http://127.0.0.1:${port}/`;
 await mkdir(output, { recursive: true });
 
 // Use the shared, pinned MCP CLI as this project's own stdio server with isolated Chrome sessions.
 const server = spawn(process.execPath, [
   cli, '--browser=chrome', '--headless', '--isolated', '--sandbox',
-  '--allowed-origins=http://127.0.0.1:5173',
+  `--allowed-origins=${new URL(url).origin}`,
   '--viewport-size=1440x950', `--output-dir=${output}`, '--snapshot-mode=none',
 ], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
 const lines = createInterface({ input: server.stdout });
@@ -392,9 +394,23 @@ async function saveSafety(page, { url, originalFile, pendingFile }, activeBackup
   other.setDefaultTimeout(6000);
   other.on('pageerror', error => errors.push(error.message));
   await other.goto(url);
+  // Simulate a delayed localStorage update after another tab releases its lock.
+  await other.evaluate(() => {
+    const read = Storage.prototype.getItem;
+    const old = localStorage.getItem('tradingfew.workspace');
+    window.resumeStorage = () => { Storage.prototype.getItem = read; };
+    Storage.prototype.getItem = function (key) {
+      return key === 'tradingfew.workspace' ? old : read.call(this, key);
+    };
+  });
   await level(page);
   await choose(other, 'W');
   await other.waitForFunction(() => document.body.dataset.saving !== 'true');
+  check(await other.locator('#save-copy').isVisible(), 'A stale storage read bypassed the revision check.');
+  await other.locator('#save-copy').click();
+  await settled(other);
+  check(await other.locator('#save-copy').isVisible(), 'A copy overwrote a newer, unseen layout.');
+  await other.evaluate(() => window.resumeStorage());
   check((await activeBackup(page)).workspace.drawings.BTCUSDT.length === 2, 'The stale tab erased a drawing.');
   await other.locator('#save-copy').click();
   await settled(other);
@@ -502,7 +518,17 @@ async function saveSafety(page, { url, originalFile, pendingFile }, activeBackup
   await page.evaluate(() => window.releaseLock());
   await Promise.all(tabs.map(settled));
   const conflicts = await Promise.all(tabs.map(tab => tab.locator('#save-copy').isVisible()));
-  check(conflicts.filter(Boolean).length === 1, 'Simultaneous edits must produce exactly one conflict.');
+  if (conflicts.filter(Boolean).length !== 1) {
+    const states = await Promise.all(tabs.map(tab => tab.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem('tradingfew.workspace'));
+      return {
+        active: document.querySelector('[data-interval][aria-pressed=true]')?.dataset.interval,
+        stored: saved.layouts[saved.activeId].intervals.BTCUSDT,
+        status: document.querySelector('#status').textContent,
+      };
+    })));
+    throw new Error('Simultaneous edits must produce exactly one conflict. ' + JSON.stringify(states));
+  }
   const stale = tabs[conflicts.indexOf(true)];
   await stale.locator('#save-copy').click();
   await settled(stale);
@@ -623,6 +649,79 @@ async function twoSessions(page, { url, backup, expected }, activeBackup) {
   check(canonical(await saved()) === canonical(expected), 'The recovered edit failed or changed other fields.');
   check(!errors.length, errors.join('\n'));
   return 'Fresh profile restored two BTC zones, a gold level and dashed trend. Only the edited label and price changed across reload.';
+}
+
+async function drawingExamples(page, { url, output }, activeBackup) {
+  page.setDefaultTimeout(6000);
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  const settle = () => page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(url);
+  await page.locator('#chart canvas').first().waitFor();
+  const box = await page.locator('#chart').boundingBox();
+  const click = (x, y) => page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+  const levels = page.locator('#fib-levels li');
+  const link = page.locator('#market-news');
+  const save = page.locator('#drawing-form [type=submit]');
+  check(await link.getAttribute('target') === '_blank' && await link.getAttribute('rel') === 'noopener noreferrer',
+    'External headlines should open separately without referrer data.');
+  check((await link.innerText()).includes('Binance · BTCUSDT'), 'Missing Bitcoin link.');
+  await page.locator('[data-range="1Y"]').click();
+  await settle();
+  await page.locator('[data-tool=fib]').click();
+  await click(.32, .78);
+  await click(.85, .24);
+  await page.locator('[name=price0]').fill('55000');
+  await page.locator('[name=price1]').fill('65000');
+  await save.click();
+  await page.locator('#fib-details summary').click();
+  check(await levels.count() === 7 && await levels.nth(4).textContent() === '0.618 (61,180.00)',
+    'The saved Fibonacci values did not reflect the new prices.');
+  await settle();
+  await page.screenshot({ path: output + '/retracements.png' });
+  await page.locator('[data-market="XAUUSD"]').click();
+  await settle();
+  check(await page.locator('#fib-details').isHidden() && (await link.innerText()).includes('FOREX.com · XAUUSD'),
+    'Gold retained Bitcoin settings or news.');
+  await page.locator('[data-tool=channel]').click();
+  await click(.1, .84);
+  await click(.84, .55);
+  await click(.46, .32);
+  await page.locator('[name=color]').fill('#65c78a');
+  await page.locator('[name=width]').fill('1');
+  await save.click();
+  await activeBackup(page);
+  await settle();
+  await page.screenshot({ path: output + '/channel.png' });
+  await page.reload();
+  await page.locator('#chart canvas').first().waitFor();
+  await settle();
+  // Weekly anchors can fall between candle centers. Verify the actual hit target
+  // after reloading, not just the saved timestamps in the editor.
+  await click(.46, .5);
+  check(await save.isVisible(), 'The weekly channel did not cover its midpoint on reload.');
+  const third = async () => (await activeBackup(page)).workspace.drawings.XAUUSD[0].anchors[2];
+  const original = await third();
+  await page.mouse.move(box.x + box.width * .46, box.y + box.height * .32);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .52, box.y + box.height * .37, { steps: 4 });
+  await page.mouse.up();
+  const moved = await third();
+  check(moved.time > original.time && moved.price < original.price, 'The weekly channel handle was not draggable.');
+  await page.locator('[data-panel="news"]').click();
+  await settle();
+  check(await page.evaluate(() => window.scrollY === 0
+    && document.querySelector('#market-news').getBoundingClientRect().bottom
+      <= document.querySelector('#inspector').getBoundingClientRect().bottom),
+    'Opening news scrolled the chart or hid the link.');
+  await page.screenshot({ path: output + '/gold-headlines.png' });
+  await page.locator('[data-market="BTCUSDT"]').click();
+  await page.locator('#object-list').selectOption({ index: 1 });
+  check(await levels.nth(4).textContent() === '0.618 (61,180.00)', 'Retracement changed after reload.');
+  check(!errors.length, errors.join('\n'));
+  return 'Fibonacci prices, weekly channel, demo news labels, market switching and reload passed.';
 }
 
 async function desktop(page, { url, output }) {
@@ -850,6 +949,9 @@ async function marketFeeds(page, { url }, activeBackup) {
   check(await page.locator('#quote-time').getAttribute('datetime') === new Date(now - 1000).toISOString(), 'The real quote timestamp changed.');
   check(await page.locator('#drawing-count').textContent() === '0', 'The Binance view included the demo drawing.');
   check(await page.locator('#news').getByRole('listitem').count() === 0, 'The Binance view showed synthetic headlines.');
+  const link = page.locator('#market-news');
+  check(await link.getAttribute('href') === 'https://www.tradingview.com/symbols/BTCUSDT/news/?exchange=BINANCE'
+    && (await link.innerText()).includes('Binance · BTCUSDT'), 'Incorrect Bitcoin news destination.');
   await placeLevel();
 
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -995,6 +1097,9 @@ async function marketFeeds(page, { url }, activeBackup) {
   await quoteStatus.filter({ hasText: 'Latest Twelve Data minute' }).waitFor();
   check((await page.locator('#news').innerText()).includes('TWELVEDATA:XAUUSD')
     && !await page.locator('#news li').count(), 'Gold news did not follow the selected provider.');
+  check(await link.getAttribute('href') === 'https://www.tradingview.com/symbols/XAUUSD/news/?exchange=FOREXCOM'
+    && (await link.innerText()).includes('FOREX.com · XAUUSD')
+    && (await page.locator('#market-source').innerText()).includes('Twelve Data'), 'News and chart sources were confused.');
   check(goldRequests.join() === 'W', 'Twelve Data gold did not open on a weekly chart.');
   check(await page.locator('#last-price').textContent() === '109.85', 'Gold did not display the new provider price.');
   check(await page.locator('#quote-time').getAttribute('datetime') === new Date(now - 45_000).toISOString(),
@@ -1030,6 +1135,8 @@ try {
   const runScenario = (scenario, settings) => call(run.name, {
     code: `async (page) => (${scenario.toString()})(page, ${JSON.stringify(settings)}, ${activeBackup.toString()})`,
   });
+  console.log(await runScenario(drawingExamples, { url, output }));
+  await call('browser_close');
   const demo = join(output, 'short-term.json');
   const firstSession = await runScenario(twoSessions, { url, backup: demo });
   await call('browser_close');

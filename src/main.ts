@@ -1,5 +1,6 @@
 import './style.css';
 import { createStudy } from './chart.ts';
+import { levelLabel, retracements } from './drawing-geometry.ts';
 import type { Viewport } from './viewport.ts';
 import { createLayoutControls } from './layout-controls.ts';
 import { loadBinance } from './binance.ts';
@@ -158,9 +159,19 @@ for (const market of Object.keys(MARKETS) as Market[]) {
   watchEntries.set(market, { button, price, change, age });
 }
 
+const bitcoinNews = { label: 'Binance · BTCUSDT', url: 'https://www.tradingview.com/symbols/BTCUSDT/news/?exchange=BINANCE' };
+const goldNews = { label: 'FOREX.com · XAUUSD', url: 'https://www.tradingview.com/symbols/XAUUSD/news/?exchange=FOREXCOM' };
+const newsPages: Record<Market, typeof bitcoinNews> = {
+  BTCUSDT: bitcoinNews, [BINANCE_BTC]: bitcoinNews,
+  XAUUSD: goldNews, [TWELVE_GOLD]: goldNews,
+};
+
 function renderNews(market: Market) {
+  const page = newsPages[market];
+  byId<HTMLAnchorElement>('market-news').href = page.url;
+  byId('news-market').textContent = page.label;
   const container = byId('news');
-  byId('news-source').textContent = isLiveMarket(market) ? 'Not connected' : 'Synthetic';
+  byId('news-source').textContent = isLiveMarket(market) ? 'External link' : 'Synthetic';
   const list = isLiveMarket(market) ? [] : HEADLINES[market];
   if (list.length === 0) {
     const empty = document.createElement('p');
@@ -345,7 +356,7 @@ for (const shortcut of document.querySelectorAll<HTMLButtonElement>('[data-panel
   shortcut.addEventListener('click', () => {
     showPanel(true);
     const panel = byId(shortcut.dataset.panel!).closest('section')!;
-    panel.scrollIntoView({ block: 'start' });
+    panel.scrollIntoView({ block: 'nearest' });
     panel.tabIndex = -1;
     panel.focus({ preventScroll: true });
   });
@@ -484,6 +495,13 @@ function renderDrawings() {
   const drawing = selectedDrawing();
   displayedDrawing = drawing;
   drawingForm.hidden = !drawing;
+  byId('fib-details').hidden = drawing?.type !== 'fib';
+  const levels = drawing?.type === 'fib' ? retracements(drawing.anchors) : [];
+  byId('fib-levels').replaceChildren(...levels.map(level => {
+    const row = document.createElement('li');
+    row.textContent = levelLabel(level);
+    return row;
+  }));
   if (drawing) {
     (drawingForm.elements.namedItem('label') as HTMLInputElement).value = drawing.label;
     (drawingForm.elements.namedItem('color') as HTMLInputElement).value = drawing.style.color;

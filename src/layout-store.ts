@@ -6,7 +6,7 @@ import {
 type LocalStore = Pick<Storage, 'getItem' | 'setItem'>;
 type SaveIssue = 'unavailable' | 'damaged' | 'unsafe' | 'conflict' | 'write';
 export type SaveAction = 'auto' | 'recover' | 'copy' | 'retry';
-type Exclusive = (write: () => void) => Promise<void>;
+type Exclusive = (write: (advanced: boolean, revision: number) => boolean) => Promise<void>;
 
 // Immutable layout objects make it possible to keep every pending edit, even when
 // the user switches layouts while waiting for another tab to release the lock.
@@ -85,7 +85,7 @@ export class LayoutStore {
       do {
         // Compare and write in the same exclusive section. Storage events can
         // arrive after a second tab has already started its own save.
-        await exclusive(() => this.commit(action));
+        await exclusive((advanced, revision) => this.commit(action, advanced, revision));
         action = 'auto';
       } while (!this.issue && this.dirty);
     } catch {
@@ -95,27 +95,32 @@ export class LayoutStore {
     }
   }
 
-  private commit(action: SaveAction) {
+  private commit(action: SaveAction, advanced: boolean, revision: number) {
     const storage = this.storage();
     const current = storage.getItem(STORAGE_KEY);
     let next = this.catalog;
     if (action === 'copy') {
       let latest: LayoutCatalog;
       try {
+        if (advanced && (!current || JSON.parse(current)?.revision !== revision)) {
+          this.failure = 'Waiting for the other tab’s saved changes. Try saving a copy again.';
+          return false;
+        }
         latest = decodeLayoutCatalog(current);
       } catch {
         this.failure = 'The saved collection cannot be read. Export your edits before reloading.';
-        return;
+        return false;
       }
       next = copyChanges(latest, this.saved, next);
-    } else if (current !== this.raw) {
+    } else if (advanced || current !== this.raw) {
       this.issue = 'conflict';
-      return;
+      return false;
     }
-    const encoded = encodeLayoutCatalog(next);
+    const encoded = encodeLayoutCatalog(next, revision + 1);
     storage.setItem(STORAGE_KEY, encoded);
     this.raw = encoded;
     this.saved = this.catalog = next;
     this.issue = null;
+    return true;
   }
 }

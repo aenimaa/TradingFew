@@ -159,9 +159,9 @@ export function checkBackupSize(catalog: LayoutCatalog) {
     'The layout exceeds the available backup size.');
 }
 
-export function encodeLayoutCatalog(catalog: LayoutCatalog) {
+export function encodeLayoutCatalog(catalog: LayoutCatalog, revision?: number) {
   checkBackupSize(catalog);
-  return JSON.stringify({ format: CATALOG_FORMAT, version: 1, ...catalog });
+  return JSON.stringify({ format: CATALOG_FORMAT, version: 1, revision, ...catalog });
 }
 
 export function decodeLayoutCatalog(raw: string | null, salvage = false): LayoutCatalog {

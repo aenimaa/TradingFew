@@ -1,7 +1,8 @@
 import { LayoutStore, type SaveAction } from './layout-store.ts';
+import { browserLock } from './layout-lock.ts';
 import {
   activeWorkspace, appendLayout, decodeWorkspace, encodeWorkspace, MAX_BACKUP_SIZE,
-  STORAGE_KEY, updateActiveLayout, type LayoutCatalog,
+  updateActiveLayout, type LayoutCatalog,
 } from './workspace.ts';
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -13,15 +14,6 @@ function download(json: string, filename: string) {
   link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function browserLock() {
-  try {
-    const locks = navigator.locks;
-    if (locks) return (write: () => void) => locks.request(STORAGE_KEY, write);
-  } catch {
-    // A restricted browser context may block access to the lock manager itself.
-  }
 }
 
 export function createLayoutControls(renderWorkspace: (replaced?: boolean) => void, message: (text: string, error?: boolean) => void) {

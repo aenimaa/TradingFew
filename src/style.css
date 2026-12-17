@@ -153,7 +153,7 @@ button:hover { background: #2b2d33; }
 .chart[data-armed="true"] td, .chart[data-armed="true"] canvas { cursor: crosshair !important; }
 
 
-.inspector { min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #363840 transparent; border-left: 4px solid var(--border); }
+.inspector { position: relative; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #363840 transparent; border-left: 4px solid var(--border); }
 .panel { padding: 14px 12px; border-bottom: 3px solid var(--border); }
 .panel:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
 .panel h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
@@ -184,6 +184,18 @@ button:hover { background: #2b2d33; }
 .news li + li { border-top: 1px solid var(--border); }
 .news li div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .5rem; margin-top: .2rem; }
 .news li p { font-size: .81rem; }
+#market-news {
+  display: grid;
+  gap: 3px;
+  margin-top: 10px;
+  padding: 9px 0 2px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--accent);
+  text-decoration: none;
+}
+#market-news:hover > span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+#news-market { font-size: 12px; color: var(--muted); font-weight: 500; }
 form { display: grid; gap: .62rem; }
 form label { display: grid; gap: .25rem; font-size: .73rem; color: var(--muted); }
 .panel input, .panel select { font-size: 12px; height: 30px; border-radius: 4px; padding: 5px 6px; }
@@ -201,6 +213,9 @@ form label { display: grid; gap: .25rem; font-size: .73rem; color: var(--muted);
 .form-footer button[type="submit"] { color: white; background: #2962ff; font-weight: 600; }
 #object-list { font-size: .81rem; }
 #drawing-form { margin-top: .65rem; }
+#fib-details { font-size: 13px; color: var(--muted); }
+#fib-details summary { cursor: pointer; color: var(--accent); }
+#fib-levels { padding: 0; margin: 6px 0 0; list-style: none; line-height: 1.65; font-variant-numeric: tabular-nums; }
 .style-grid { display: grid; grid-template-columns: .7fr .65fr 1.4fr; gap: .36rem; }
 .style-grid input[type="color"] { height: 33px; padding: 3px 6px; }
 .anchors { display: grid; gap: .3rem; }

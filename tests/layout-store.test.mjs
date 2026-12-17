@@ -18,7 +18,11 @@ function fixture(raw = null) {
       this.raw = value;
     },
   };
-  const lock = task => tail = tail.then(task, task);
+  let revision = 0;
+  const lock = task => {
+    const run = () => { if (task(false, revision)) revision++; };
+    return tail = tail.then(run, run);
+  };
   return { storage, open: () => new LayoutStore(() => storage, lock) };
 }
 
@@ -50,6 +54,26 @@ for (const order of ['AB', 'BA']) {
     assert.equal(stale.dirty, false);
   });
 }
+
+test('a conflict copy waits for the latest revision even after an intermediate update arrives', async () => {
+  const initial = defaultCatalog();
+  const intermediate = updateActiveLayout(initial, { ...activeWorkspace(initial), name: 'Intermediate' });
+  const latest = updateActiveLayout(initial, { ...activeWorkspace(initial), name: 'Latest' });
+  const { storage } = fixture(encodeLayoutCatalog(initial, 1));
+  const tab = new LayoutStore(() => storage, async write => { write(true, 3); });
+  rename(tab, 'Pending');
+  await tab.flush();
+  assert.equal(tab.issue, 'conflict');
+  storage.raw = encodeLayoutCatalog(intermediate, 2);
+  await tab.flush('copy');
+  assert.equal(storage.writes, 0);
+  assert.equal(tab.dirty, true);
+  storage.raw = encodeLayoutCatalog(latest, 3);
+  await tab.flush('copy');
+  assert.equal(tab.issue, null);
+  assert.equal(JSON.parse(storage.raw).revision, 4);
+  assert.deepEqual(Object.values(decodeLayoutCatalog(storage.raw).layouts).map(w => w.name), ['Latest', 'Pending (copy)']);
+});
 
 test('one tab keeps the last edit made while waiting for the lock', async () => {
   const { open, storage } = fixture();

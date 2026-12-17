@@ -107,6 +107,10 @@
             </div>
             <div id="anchors" class="anchors"></div>
             <div class="form-footer"><button id="delete-drawing" type="button">Delete</button><button type="submit">Save drawing</button></div>
+            <details id="fib-details" hidden>
+              <summary>Saved retracement levels</summary>
+              <ul id="fib-levels"></ul>
+            </details>
           </form>
         </section>
         <section class="panel averages">
@@ -133,6 +137,11 @@
         <section class="panel" aria-labelledby="news-heading">
           <div class="panel-heading"><h2 id="news-heading">Headlines</h2><span id="news-source" class="news-source">Synthetic</span></div>
           <div id="news" class="news" aria-live="polite"></div>
+          <a id="market-news" target="_blank" rel="noopener noreferrer">
+            <span>TradingView news <span aria-hidden="true">↗</span></span>
+            <strong id="news-market"></strong>
+            <span class="sr-only">Opens in a new tab</span>
+          </a>
         </section>
       </aside>
       <nav class="sections" aria-label="Panel shortcuts">
